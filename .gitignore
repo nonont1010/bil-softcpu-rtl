@@ -1,0 +1,4 @@
+# Verilator build trees
+sim/build/
+*.vcd
+*.fst

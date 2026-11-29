@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 bil-softcpu-rtl contributors
 //
-// Verilator top: MMIO + SoftISA core stub for MAGIC/VERSION/STATUS smoke.
+// Smoke TB top: MMIO + SoftISA core stub for MAGIC/VERSION/STATUS.
 
 `timescale 1ns / 1ps
 

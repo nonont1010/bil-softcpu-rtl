@@ -26,6 +26,8 @@ make -C sim smoke
 
 **Dependency:** `verilator` on `PATH`. If missing, the Makefile / script exit `127` with install hints. Sources still ship so CI/hosts can add Verilator later.
 
+**Verified with:** Verilator 5.054 (Homebrew `verilator` bottle, 2026-11-01).
+
 ### Next (not claimed yet)
 
 Drive PARITY fixtures from bilkrnl `softcpu/PARITY.md` (`halt`, `budget_exceed`, `host_escape_e0`) once load/run + SHA-256 land. Do not treat this smoke as digest parity.

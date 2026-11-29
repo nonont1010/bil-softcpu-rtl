@@ -2,7 +2,7 @@
 
 | Field | Value |
 |-------|-------|
-| bilkrnl | https://github.com/nonont1010/bilkrnl (`78434c3`) |
+| bilkrnl | https://github.com/nonont1010/bilkrnl (`df3f43e`) |
 | SoftISA VERSION | `0x0001_0000` (1C draft) |
 | MAGIC | `0x314C4942` |
 | Ratify on device? | **No** — host/chamber only |

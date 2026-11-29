@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 bil-softcpu-rtl contributors
 //
-// Verilator C++ harness: probe MAGIC / VERSION / STATUS (idle) on MMIO stub.
+// C++ harness: probe MAGIC / VERSION / STATUS (idle) on MMIO stub.
 
 #include "Vtb_smoke_top.h"
 #include "verilated.h"
