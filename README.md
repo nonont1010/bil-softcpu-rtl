@@ -17,16 +17,28 @@ See [`CONTRACTS.md`](CONTRACTS.md) for the pinned bilkrnl revision.
 ## Layout
 
 ```text
-rtl/     SoftISA core + MMIO + SHA-256 (stubs today)
-tb/      Verilator/cocotb + PARITY fixtures (planned)
-sim/     sim build
+rtl/     SoftISA core + MMIO stubs (MAGIC/VERSION/STATUS probe)
+tb/      Verilator C++ smoke (MAGIC/VERSION/STATUS idle)
+sim/     Makefile + run-smoke.sh
 synth/   Yosys/nextpnr or vendor (later)
 docs/    bus / board / HW_CAPS notes
 ```
 
+## Run smoke
+
+```bash
+make -C sim smoke
+# equivalent:
+./sim/run-smoke.sh
+```
+
+Requires [Verilator](https://www.veripool.org/verilator/) on `PATH` (e.g. `sudo apt install verilator`). Without it, the script exits `127` and prints install hints; RTL + TB sources remain under `rtl/` and `tb/`.
+
+What the smoke proves today: MMIO presence probe (`MAGIC`/`VERSION`/`HW_CAPS`) and `STATUS==Idle` after reset. It does **not** claim PARITY digests.
+
 ## Status
 
-Scaffold only. Next: SV SoftISA step FSM matching `bil_isa.c`, then Verilator TB against PARITY `halt` / `host_escape_e0`.
+First RTL sim skeleton. Next: SoftISA step FSM from `bil_isa.c`, then Verilator vectors for PARITY `halt` / `host_escape_e0`.
 
 ## License
 

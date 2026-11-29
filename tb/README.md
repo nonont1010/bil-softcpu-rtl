@@ -1,7 +1,31 @@
-# Testbench plan
+# Testbench
 
-1. Drive MMIO: BEGIN_LOAD → stream BIL1 → COMMIT_LOAD → RUN → read digests → RESET_ZEROIZE.
-2. First vectors from bilkrnl `softcpu/PARITY.md`: `halt`, `budget_exceed`, `host_escape_e0`.
-3. Prefer Verilator + cocotb; optional DPI link to `bil_isa.c` for differential STEP.
+## Smoke (day-one)
 
-No TB checked in yet.
+Verilator C++ harness probes MMIO after reset:
+
+1. `MAGIC` == `0x314C4942`
+2. `VERSION` == `0x0001_0000`
+3. `HW_CAPS` == `0xFFFF_0100`
+4. `STATUS` == idle (`0`)
+5. SoftISA core reports idle
+
+Sources:
+
+- `tb_smoke_top.sv` — wires `bil_softcpu_mmio` + `bil_softisa_core`
+- `sim_main.cpp` — clock/reset + read asserts
+
+### Run
+
+```bash
+# from repo root
+make -C sim smoke
+# or
+./sim/run-smoke.sh
+```
+
+**Dependency:** `verilator` on `PATH`. If missing, the Makefile / script exit `127` with install hints. Sources still ship so CI/hosts can add Verilator later.
+
+### Next (not claimed yet)
+
+Drive PARITY fixtures from bilkrnl `softcpu/PARITY.md` (`halt`, `budget_exceed`, `host_escape_e0`) once load/run + SHA-256 land. Do not treat this smoke as digest parity.
