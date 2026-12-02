@@ -1,7 +1,7 @@
 # PARITY status (RTL sim)
 
 Pin: bilkrnl `a3bfa6b` (`softcpu/PARITY.md`, `softcpu/qemu/bil_isa.c`, `bil-softcpu.c`).
-Scope: Verilator simulation only. No synthesis, no board, no ratify MMIO (the device never sees `RatifySpec`).
+Scope: Verilator simulation (RTL, reduced synth-sized RTL, and the Yosys-synthesized iCE40 netlist; see `docs/synth-status.md`). No board, no ratify MMIO (the device never sees `RatifySpec`).
 
 ## What a green `make -C sim parity` proves
 
@@ -31,7 +31,8 @@ Mutation sanity (done once by hand, not automated): breaking `SubImm` or a vecto
 | Topic | C / QEMU | RTL | Impact |
 |-------|----------|-----|--------|
 | Timing | Command completes inside the MMIO write | Multi-cycle; `req_ready` low while the engine is busy (commit hash, run, out hash, zeroize sweep) | Same observable register values; a bus wrapper must map to wait states or add a poll/IRQ contract (open decision) |
-| Out buffer | grows to `max_out_bytes` | `OUT_DEPTH=4096` bytes; deeper `Out` faults `OutOverflow` | PARITY rows emit ≤ 4 bytes; larger programs need a bigger param or BRAM plan |
+| Out buffer | grows to `max_out_bytes` | `OUT_DEPTH` bytes (4096 sim default, 2048 HX8K build); deeper `Out` faults `OutOverflow`; 4 byte banks, synchronous read | PARITY rows emit ≤ 4 bytes (protocol check emits 11); larger programs need a bigger param |
+| `HW_CAPS` | pages 256, code 65535 | `pages = MAX_PAGES`, `code = min(65535, MAX_PAGES*4096)` | Default build identical; synth build reads `0x2000_0002` |
 | `0x0030` 32-bit read | returns `MEM_HIGH_WATER` only | `{8'b0, CAPS_AT_EXIT, MEM_HIGH_WATER}` | Matches the LE view of u16@0x30 + u8@0x32; TB reads caps via bits `[23:16]` |
 | `OUT_DATA` | byte or word reads | word reads only (4 bytes LE, zero-padded past `OUT_LEN`) | Bus is word-only today |
 | Stray write while busy | not possible (sync) | held on the bus until ready, then applied | e.g. a `RESET_ZEROIZE` issued during `RUN` is applied after it finishes (C ignores it in Running) |
@@ -42,4 +43,4 @@ Mutation sanity (done once by hand, not automated): breaking `SubImm` or a vecto
 - Lowered B3.4 `add_imm` row and `*_fail` sealed twins (no PARITY digests; could use model-only expectations).
 - Optional DPI/differential `STEP` co-sim against `bil_isa.c` (1d-fpga.md phase A.4).
 - `VERSION` stays `0x0001_0000` draft until bilkrnl agrees the RTL suite counts as the freeze gate.
-- Phase B: Yosys synth of core + SHA with BRAM-mapped RAM/out buffer and a reduced `max_pages` cap if needed.
+- Phase B is done for iCE40 HX8K (`docs/synth-status.md`); remaining: board/pins, bus wrapper, pin-level timing, ECP5 P&R.

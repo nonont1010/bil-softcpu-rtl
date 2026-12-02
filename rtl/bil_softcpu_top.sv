@@ -5,13 +5,15 @@
 // linear RAM + bounded out buffer. Host side is the plain word bus of
 // `bil_softcpu_mmio` (no AXI/Wishbone wrapper yet — open decision).
 //
-// RAM: up to 256 pages (1 MiB), byte-wide, 1-cycle synchronous read. Sim-only
-// style arrays; BRAM mapping / reduced `max_pages` is phase B work.
+// RAM: `MAX_PAGES` pages (default 256 = 1 MiB), byte-wide, 1-cycle synchronous
+// read, single port (BRAM-inferable). Synthesis builds pass a small MAX_PAGES
+// (it is also reported in HW_CAPS) and OUT_DEPTH; see docs/synth-status.md.
 
 `timescale 1ns / 1ps
 
 module bil_softcpu_top #(
-    parameter int OUT_DEPTH = 4096
+    parameter int OUT_DEPTH = 4096,
+    parameter int MAX_PAGES = 256
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -24,7 +26,8 @@ module bil_softcpu_top #(
     output logic        core_idle_o
 );
 
-  localparam int AW = $clog2(OUT_DEPTH);
+  localparam int AW     = $clog2(OUT_DEPTH);
+  localparam int RAM_AW = $clog2(MAX_PAGES * 4096);
 
   // core <-> controller
   logic        clear, init, step, run, grant;
@@ -41,7 +44,6 @@ module bil_softcpu_top #(
   logic [7:0]  mem_rdata_q;
 
   // out buffer
-  logic [7:0]  out_buf [0:OUT_DEPTH-1];
   logic            core_out_we, clr_we;
   logic [AW-1:0]   core_out_waddr, clr_addr, rd_addr;
   logic [7:0]      core_out_wdata;
@@ -60,7 +62,7 @@ module bil_softcpu_top #(
       .out_we_o(core_out_we), .out_waddr_o(core_out_waddr), .out_wdata_o(core_out_wdata)
   );
 
-  bil_softcpu_mmio #(.OUT_DEPTH(OUT_DEPTH)) u_mmio (
+  bil_softcpu_mmio #(.OUT_DEPTH(OUT_DEPTH), .MAX_PAGES(MAX_PAGES)) u_mmio (
       .clk(clk), .rst_n(rst_n),
       .req_valid(req_valid), .req_write(req_write), .req_addr(req_addr),
       .req_wdata(req_wdata), .req_rdata(req_rdata), .req_ready(req_ready),
@@ -78,8 +80,12 @@ module bil_softcpu_top #(
   );
 
   // ---- linear RAM (read-first, 1-cycle latency) ----------------------------
-  logic [7:0] mem [0:(1<<20)-1];
-  wire [19:0] m_addr  = grant ? c_addr  : k_addr;
+  // Core/controller addresses are 20-bit; the MMIO page check and the core's
+  // `max_pages` bounds guarantee every *used* address is < MAX_PAGES*4096, so
+  // dropping the upper bits only affects don't-care reads (e.g. PC stream).
+  logic [7:0] mem [0:MAX_PAGES*4096-1];
+  wire [19:0] m_addr_full = grant ? c_addr : k_addr;
+  wire [RAM_AW-1:0] m_addr = m_addr_full[RAM_AW-1:0];
   wire        m_we    = grant ? c_we    : k_we;
   wire [7:0]  m_wdata = grant ? c_wdata : k_wdata;
 
@@ -89,14 +95,40 @@ module bil_softcpu_top #(
   end
 
   // ---- out buffer ------------------------------------------------------------
-  always_ff @(posedge clk) begin
-    if (core_out_we) out_buf[core_out_waddr] <= core_out_wdata;
-    else if (clr_we) out_buf[clr_addr] <= 8'h00;
+  // Four byte banks (bank b holds byte addresses == b mod 4), one write port,
+  // synchronous read: the controller presents `rd_addr` and gets the four
+  // consecutive bytes {rd_addr+3 .. rd_addr} in the NEXT cycle (see
+  // `outb_raddr_o` contract in bil_softcpu_mmio). Each bank is a plain
+  // single-write/single-read array so synthesis maps it to BRAM.
+  localparam int BROWS = OUT_DEPTH / 4;
+  localparam int BAW   = AW - 2;
+
+  logic [7:0]      ob_rd_q [4];
+  logic [1:0]      ob_rot_q;
+  logic            ob_we;
+  logic [AW-1:0]   ob_waddr;
+  logic [7:0]      ob_wdata;
+
+  assign ob_we    = core_out_we || clr_we;
+  assign ob_waddr = core_out_we ? core_out_waddr : clr_addr;
+  assign ob_wdata = core_out_we ? core_out_wdata : 8'h00;
+
+  for (genvar b = 0; b < 4; b++) begin : g_ob
+    // row of bank b for the 4-byte window starting at rd_addr
+    logic [7:0] bank [0:BROWS-1];   // one array per bank => one BRAM-mappable memory each
+    wire [BAW-1:0] row = rd_addr[AW-1:2] + BAW'(b < int'(rd_addr[1:0]));
+    always_ff @(posedge clk) begin
+      ob_rd_q[b] <= bank[row];
+      if (ob_we && ob_waddr[1:0] == 2'(b)) bank[ob_waddr[AW-1:2]] <= ob_wdata;
+    end
   end
 
+  always_ff @(posedge clk) ob_rot_q <= rd_addr[1:0];
+
+  // byte i of the window lives in bank (rd_addr + i) mod 4
   always_comb begin
     for (int i = 0; i < 4; i++)
-      outb_rdata[8*i +: 8] = out_buf[AW'(rd_addr + AW'(i))];
+      outb_rdata[8*i +: 8] = ob_rd_q[2'(ob_rot_q + 2'(i))];
   end
 
 endmodule

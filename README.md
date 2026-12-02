@@ -22,7 +22,7 @@ rtl/     bil_sha256 + bil_softisa_core (full SoftISA step FSM) + bil_softcpu_mmi
 tb/      Verilator C++ harness (sim_main.cpp), tb_top.sv, vectors/*.vec (PARITY)
 tools/   gen_vectors.py — builds tb/vectors from ../bilkrnl (read-only)
 sim/     Makefile + run-smoke.sh / run-parity.sh
-synth/   Yosys/nextpnr or vendor (later)
+synth/   sv2v + Yosys + nextpnr-ice40 flow (HX8K), ECP5 sizing; docs/synth-status.md
 docs/    bus / board / HW_CAPS notes, PARITY status
 ```
 
@@ -32,6 +32,10 @@ docs/    bus / board / HW_CAPS notes, PARITY status
 make -C sim parity     # smoke + protocol checks + PARITY vectors (RUN and STEP)
 make -C sim smoke      # MAGIC/VERSION/HW_CAPS/STATUS idle only (no PARITY claim)
 ./sim/run-parity.sh    # same as parity, with install hints if Verilator is missing
+
+make -C sim parity-small   # same TB + vectors on the synth-sized device (MAX_PAGES=2, OUT_DEPTH=256)
+make -C sim parity-gate    # same TB + vectors on the Yosys-synthesized iCE40 netlist (~3 min; needs sv2v + yosys)
+make -C synth              # sv2v -> Yosys -> nextpnr-ice40 (HX8K); prints LC/BRAM/Fmax report
 
 make -C sim vectors        # regenerate tb/vectors (needs ../bilkrnl + cargo, offline)
 make -C sim vectors-check  # fail if committed vectors drifted
@@ -51,8 +55,12 @@ and compares it with the value pinned in bilkrnl `softcpu/PARITY.md`.
 | Chamber seven | `policy_pass`, `rev4_pass`, `rot4_pass`, `sum4_pass`, `cmp4_pass`, `lenN_pass`, `pack2_pass` |
 | Unit | `halt`, `budget_exceed`, `host_escape_e0`, `out_fill_ok`, `out_fill_overflow`, `mem_oob`, `policy_fail` |
 
+Synthesis (phase B): the same vectors also pass on the reduced device and on the Yosys-synthesized
+iCE40 netlist, and `make -C synth` places and routes it on an HX8K (97 % LCs, 20/32 BRAM; see
+[`docs/synth-status.md`](docs/synth-status.md) for the `max_pages` / out-buffer / bus decisions and caveats).
+
 Not yet claimed: the B3.4 lowered rows (`add_imm`; the other two reuse `halt`), the sealed
-negative twins (`*_fail`, no PARITY digests), synthesis, any board. See
+negative twins (`*_fail`, no PARITY digests), any board or on-hardware run, pin-level timing. See
 [`docs/parity-status.md`](docs/parity-status.md) for what each check proves, RTL-vs-C
 deviations (out buffer depth, bus wait states), and the `VERSION` freeze condition.
 

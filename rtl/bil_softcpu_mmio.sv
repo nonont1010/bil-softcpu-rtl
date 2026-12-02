@@ -25,7 +25,8 @@
 `timescale 1ns / 1ps
 
 module bil_softcpu_mmio #(
-    parameter int OUT_DEPTH = 4096
+    parameter int OUT_DEPTH = 4096,
+    parameter int MAX_PAGES = 256   // HW_CAPS.max_pages (1..256); phase B may reduce
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -60,7 +61,10 @@ module bil_softcpu_mmio #(
     output logic        mem_we_o,
     output logic [7:0]  mem_wdata_o,
     input  logic [7:0]  mem_rdata_i,
-    // Out buffer (async read of 4 consecutive bytes, clear port)
+    // Out buffer (synchronous read of 4 consecutive bytes, clear port).
+    // `outb_rdata_i` is the 4-byte window at the address `outb_raddr_o` had in
+    // the PREVIOUS cycle. While idle, `outb_raddr_o` is the next value of
+    // OUT_READ_IDX, so the window for the current OUT_READ_IDX is always ready.
     output logic [$clog2(OUT_DEPTH)-1:0] outb_raddr_o,
     input  logic [31:0] outb_rdata_i,
     output logic        outb_clr_we_o,
@@ -72,8 +76,11 @@ module bil_softcpu_mmio #(
   // ---- DEVICE.md constants -------------------------------------------------
   localparam logic [31:0] MAGIC_VAL   = 32'h314C_4942; // "BIL1" LE
   localparam logic [31:0] VERSION_VAL = 32'h0001_0000; // 1C draft
-  localparam int          MAX_PAGES   = 256;
-  localparam logic [31:0] HW_CAPS_VAL = 32'hFFFF_0100; // pages[15:0]=256, max_code[31:16]=65535
+  // HW_CAPS: pages[15:0] = MAX_PAGES (256 by default), max_code[31:16] =
+  // min(65535, MAX_PAGES*4096). Default build reads back 0xFFFF_0100.
+  localparam int          MAX_CODE_CAP = (MAX_PAGES * 4096 < 65535) ? (MAX_PAGES * 4096) : 65535;
+  localparam logic [31:0] HW_CAPS_VAL = {16'(MAX_CODE_CAP), 16'(MAX_PAGES)};
+  localparam logic [31:0] RAM_BYTES   = 32'(MAX_PAGES * 4096);
 
   localparam logic [15:0] OFF_MAGIC          = 16'h0000;
   localparam logic [15:0] OFF_VERSION        = 16'h0004;
@@ -124,7 +131,7 @@ module bil_softcpu_mmio #(
     E_IDLE,
     E_CH_INIT, E_CH_REQ, E_CH_PUSH, E_CH_LAST, E_CH_FIN, E_TAIL, E_CORE_INIT,
     E_RUN,
-    E_OH_INIT, E_OH_PUSH, E_OH_LAST, E_OH_FIN,
+    E_OH_INIT, E_OH_REQ, E_OH_PUSH, E_OH_LAST, E_OH_FIN,
     E_Z_CLR, E_Z_REQ, E_Z_CHK
   } eng_e;
 
@@ -216,6 +223,7 @@ module bil_softcpu_mmio #(
   // ---- OUT_DATA word read --------------------------------------------------
   logic [7:0]  ob [0:3];
   logic [2:0]  ob_n;
+  logic [31:0] oridx_d;                 // next value of out_read_idx_q
   always_comb begin
     ob_n = 3'd0;
     for (int i = 0; i < 4; i++) begin
@@ -226,6 +234,19 @@ module bil_softcpu_mmio #(
         ob[i] = 8'h00;
       end
     end
+  end
+
+  // Single source of truth for out_read_idx_q's next state; it is also the
+  // out-buffer read address while idle (sync read => window ready next cycle).
+  always_comb begin
+    oridx_d = out_read_idx_q;
+    if (acc_w && word_off == OFF_OUT_READ_IDX &&
+        (status_q == STATUS_DONE || status_q == STATUS_FAULTED))
+      oridx_d = req_wdata;
+    if (acc_r && word_off == OFF_OUT_DATA)
+      oridx_d = out_read_idx_q + {29'b0, ob_n};
+    if (c_begin || c_zero || eng_q == E_OH_INIT)
+      oridx_d = 32'h0;
   end
 
   function automatic logic [31:0] dig_word(input logic [255:0] d, input logic [2:0] k);
@@ -268,7 +289,7 @@ module bil_softcpu_mmio #(
     mem_addr_o      = idx_q[19:0];
     mem_we_o        = 1'b0;
     mem_wdata_o     = 8'h00;
-    outb_raddr_o    = out_read_idx_q[AW-1:0];
+    outb_raddr_o    = oridx_d[AW-1:0];
     outb_clr_we_o   = 1'b0;
     outb_clr_addr_o = idx_q[AW-1:0];
     unique case (eng_q)
@@ -276,7 +297,7 @@ module bil_softcpu_mmio #(
       E_TAIL: begin
         mem_we_o = (idx_q < h_membytes);
       end
-      E_OH_PUSH: outb_raddr_o = idx_q[AW-1:0];
+      E_OH_REQ, E_OH_PUSH: outb_raddr_o = idx_q[AW-1:0];
       E_Z_CLR: begin
         mem_we_o      = (idx_q < zmem_q);
         outb_clr_we_o = (idx_q < OUT_DEPTH);
@@ -287,7 +308,7 @@ module bil_softcpu_mmio #(
       E_IDLE: begin
         // IMG_FIFO byte -> RAM[ci] when it lands inside the declared code
         if (fifo_wr && fifo_len_q >= HDR_LEN && fifo_len_q < STAGE_CAP &&
-            fifo_ci < h_clen) begin
+            fifo_ci < h_clen && fifo_ci < RAM_BYTES) begin  // RAM_BYTES: no wrap when MAX_PAGES is reduced
           mem_we_o    = 1'b1;
           mem_addr_o  = fifo_ci[19:0];
           mem_wdata_o = req_wdata[7:0];
@@ -346,13 +367,7 @@ module bil_softcpu_mmio #(
             (status_q == STATUS_IDLE || status_q == STATUS_LOADING ||
              status_q == STATUS_DISPOSED))
           img_len_q <= req_wdata;
-        if (word_off == OFF_OUT_READ_IDX &&
-            (status_q == STATUS_DONE || status_q == STATUS_FAULTED))
-          out_read_idx_q <= req_wdata;
       end
-
-      if (acc_r && word_off == OFF_OUT_DATA)
-        out_read_idx_q <= out_read_idx_q + {29'b0, ob_n};
 
       if (fifo_wr && fifo_len_q < STAGE_CAP) begin
         if (fifo_len_q < HDR_LEN) hdr_q[fifo_len_q[4:0]] <= req_wdata[7:0];
@@ -462,14 +477,14 @@ module bil_softcpu_mmio #(
           mem_hw_q       <= core_hw_i;
           caps_exit_q    <= core_caps_i;
           out_len_q      <= core_out_len_i;
-          out_read_idx_q <= 32'h0;
           idx_q          <= 32'h0;
-          eng_q          <= (core_out_len_i == 32'h0) ? E_OH_LAST : E_OH_PUSH;
+          eng_q          <= (core_out_len_i == 32'h0) ? E_OH_LAST : E_OH_REQ;
         end
+        E_OH_REQ: eng_q <= E_OH_PUSH;   // out buffer read is synchronous
         E_OH_PUSH: begin
           if (sha_ready) begin
             idx_q <= idx_q + 32'd1;
-            if (idx_q + 32'd1 == out_len_q) eng_q <= E_OH_LAST;
+            eng_q <= (idx_q + 32'd1 == out_len_q) ? E_OH_LAST : E_OH_REQ;
           end
         end
         E_OH_LAST: if (sha_ready) eng_q <= E_OH_FIN;
@@ -508,6 +523,8 @@ module bil_softcpu_mmio #(
 
         default: eng_q <= E_IDLE;
       endcase
+
+      out_read_idx_q <= oridx_d;   // overrides clear_result_window()'s 0 (same value)
     end
   end
 
