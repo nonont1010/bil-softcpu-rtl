@@ -15,3 +15,13 @@ See `../docs/parity-status.md` for what is verified and the deviations from the 
 Synthesis: `../synth` (sv2v -> Yosys -> nextpnr-ice40) with `MAX_PAGES`/`OUT_DEPTH` chosen by `chparam`; see `../docs/synth-status.md`.
 
 License: GPL-3.0-or-later (`SPDX-License-Identifier` on each source).
+
+## BilISA (`bilisa/2`, 3A M4)
+
+Separate simulation-only device; shares only `bil_sha256.sv`. See `../docs/bilisa-status.md`.
+
+| Module | Role |
+|--------|------|
+| `bil_bilisa_top.sv` | Lifecycle controller (begin / image stream / commit / run / dispose), RAM + out buffer, time-shared SHA-256 for `code_digest` / `out_digest` / BKART2 `artifact_digest` |
+| `bil_bilisa_core.sv` | In-order RV32I + custom-3 (`bil.weaken` / `bil.out` / `bil.out_buf`) + ECALL/EBREAK; strict `IllegalInsn` decode; XL ops illegal |
+| `bil_bilisa_acct.sv` | Retire-time tariff accounting (flat-1 cycles, out bytes, page budget / high-water) |

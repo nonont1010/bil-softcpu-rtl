@@ -9,6 +9,11 @@
 #   make -C sim parity-all    parity + parity-small
 #   make -C sim parity-gate   same TB/vectors on the Yosys-synthesized iCE40
 #                             netlist (needs sv2v + yosys; runs `make -C synth synth`)
+#
+# BilISA (`bilisa/2`, 3A M4) -- separate device/TB, SoftISA targets above are untouched:
+#   make -C sim bilisa-smoke    idle probe only (no parity claim)
+#   make -C sim bilisa-parity   bilkrnl v2_* vectors + 256-row random corpus, digests in RTL
+#   make -C sim bilisa-vectors / bilisa-vectors-check   regenerate / drift-check tb/bilisa_vectors
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -35,6 +40,7 @@ SV_SRCS  := $(DUT_SRCS) $(TB)/tb_top.sv
 CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
+.PHONY: bilisa-smoke bilisa-parity bilisa-vectors bilisa-vectors-check
 .PHONY: smoke parity parity-small parity-all parity-gate all clean check-verilator vectors vectors-check
 
 all: parity
@@ -80,6 +86,41 @@ parity-gate:
 	  BUILD=$(ROOT)/sim/build-gate VFLAGS=-DBIL_NETLIST \
 	  DUT_SRCS="$(ROOT)/synth/build/ice40_netlist.v $(shell yosys-config --datdir 2>/dev/null || /home/linuxbrew/.linuxbrew/bin/yosys-config --datdir)/ice40/cells_sim.v"
 
+# ---- BilISA ---------------------------------------------------------------
+BI_BUILD  ?= $(ROOT)/sim/build-bilisa
+BI_PAGES  ?= 16
+BI_OUT    ?= 4096
+BI_TOP    := bil_bilisa_top
+BI_EXE    := $(BI_BUILD)/V$(BI_TOP)
+BI_VECDIR := $(TB)/bilisa_vectors
+BI_SRCS   := \
+	$(RTL)/bil_sha256.sv \
+	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_core.sv \
+	$(RTL)/bil_bilisa_top.sv
+
+$(BI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp | check-verilator
+	@mkdir -p $(BI_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(BI_TOP) \
+	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
+	  -Mdir $(BI_BUILD) \
+	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
+	  -CFLAGS -std=c++17 \
+	  -o V$(BI_TOP)
+
+bilisa-smoke: $(BI_EXE)
+	$(BI_EXE)
+
+bilisa-parity: $(BI_EXE) $(wildcard $(BI_VECDIR)/*)
+	$(BI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES)
+
+bilisa-vectors:
+	python3 $(ROOT)/tools/gen_bilisa_vectors.py
+
+bilisa-vectors-check:
+	python3 $(ROOT)/tools/gen_bilisa_vectors.py --check
+
 vectors:
 	python3 $(ROOT)/tools/gen_vectors.py
 
@@ -87,4 +128,4 @@ vectors-check:
 	python3 $(ROOT)/tools/gen_vectors.py --check
 
 clean:
-	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate
+	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate $(ROOT)/sim/build-bilisa

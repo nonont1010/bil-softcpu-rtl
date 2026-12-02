@@ -17,10 +17,13 @@ See [`CONTRACTS.md`](CONTRACTS.md) for the pinned bilkrnl revision.
 ## Layout
 
 ```text
-rtl/     bil_sha256 + bil_softisa_core (full SoftISA step FSM) + bil_softcpu_mmio
+rtl/     BilISA (bilisa/2, 3A M4, separate device): bil_bilisa_{core,acct,top}; SoftISA:
+         bil_sha256 + bil_softisa_core (full SoftISA step FSM) + bil_softcpu_mmio
          (DEVICE.md regs + load/run/zeroize controller) + bil_softcpu_top (RAM, out buf)
-tb/      Verilator C++ harness (sim_main.cpp), tb_top.sv, vectors/*.vec (PARITY)
-tools/   gen_vectors.py — builds tb/vectors from ../bilkrnl (read-only)
+tb/      Verilator C++ harness (sim_main.cpp), tb_top.sv, vectors/*.vec (PARITY);
+         bilisa_main.cpp + bilisa_vectors/ (BilISA)
+tools/   gen_vectors.py — builds tb/vectors from ../bilkrnl (read-only);
+         gen_bilisa_vectors.py — builds tb/bilisa_vectors
 sim/     Makefile + run-smoke.sh / run-parity.sh
 synth/   sv2v + Yosys + nextpnr-ice40 flow (HX8K), ECP5 sizing; docs/synth-status.md
 docs/    bus / board / HW_CAPS notes, PARITY status
@@ -39,6 +42,14 @@ make -C synth              # sv2v -> Yosys -> nextpnr-ice40 (HX8K); prints LC/BR
 
 make -C sim vectors        # regenerate tb/vectors (needs ../bilkrnl + cargo, offline)
 make -C sim vectors-check  # fail if committed vectors drifted
+```
+
+BilISA (`bilisa/2`, 3A M4 — separate device, SoftISA targets above unchanged):
+
+```bash
+make -C sim bilisa-parity        # 20 bilkrnl v2_* vectors + 256-row corpus + directed cases; digests computed in RTL
+make -C sim bilisa-smoke         # idle probe only
+make -C sim bilisa-vectors-check # fail if tb/bilisa_vectors drifted from ../bilkrnl
 ```
 
 Requires [Verilator](https://www.veripool.org/verilator/) on `PATH` (e.g. `sudo apt install verilator`). Without it the scripts exit `127` with install hints. Regenerating vectors needs a sibling `../bilkrnl` checkout (or `BILKRNL=/path`) and `cargo`; running the sim does not.
@@ -63,6 +74,12 @@ Not yet claimed: the B3.4 lowered rows (`add_imm`; the other two reuse `halt`), 
 negative twins (`*_fail`, no PARITY digests), any board or on-hardware run, pin-level timing. See
 [`docs/parity-status.md`](docs/parity-status.md) for what each check proves, RTL-vs-C
 deviations (out buffer depth, bus wait states), and the `VERSION` freeze condition.
+
+BilISA (3A M4): `make -C sim bilisa-parity` is **green in Verilator** for tariff_id = 1 — all 20
+`v2_*` goldens (seven SoftISA-port pass workloads, seven fail twins, six exit-path fixtures) plus the
+256-case random RV32I/custom-3 corpus, including BKART2 digests and the architectural end state.
+**Partial:** XL_SYS / `tariff_id = 2` is not implemented (rejected at `begin`), no DPI lockstep,
+sim-only memory model. Details: [`docs/bilisa-status.md`](docs/bilisa-status.md).
 
 Stock bilkrnl `./scripts/verify.sh` does not touch this repo.
 

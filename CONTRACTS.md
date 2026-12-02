@@ -8,6 +8,16 @@
 | Ratify on device? | **No** — host/chamber only |
 | RTL claim | PARITY digests for the chamber seven + unit rows listed in `README.md` (Verilator, MMIO-driven, RUN + STEP), also on the reduced synth config and the Yosys-synthesized iCE40 netlist (`docs/synth-status.md`) — **no board / on-hardware claim** |
 
+## BilISA (`bilisa/2`) pin
+
+| Field | Value |
+|-------|-------|
+| bilkrnl | `148bd87` (`tests/bilisa/` fixtures + goldens unchanged since 3A M3, `eec9185`) |
+| Contract | `softcpu/qemu/bil_bilisa.{h,c}`, `docs/isa/bilisa-rv32i.md`, BKART2 (`isa_id=2`, `isa_version=2`) |
+| RTL claim | `tariff_id = 1` only: 20 `v2_*` goldens + 256-case corpus, Verilator (`make -C sim bilisa-parity`) — **no XL_SYS / tariff 2, no synthesis or board claim** (`docs/bilisa-status.md`) |
+
+Vectors in `tb/bilisa_vectors/` come from `tools/gen_bilisa_vectors.py` (`make -C sim bilisa-vectors-check`).
+
 Refresh tip when claiming sim parity:
 
 ```bash
