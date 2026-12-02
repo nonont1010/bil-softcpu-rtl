@@ -1,0 +1,18 @@
+# Phase C stub — NOT used by default make -C synth
+# Target: iCE40 HX8K CT256 breakout (12 MHz oscillator on pin 21)
+# Port names are PLACEHOLDERS until a bus wrapper top is synthesized.
+# See synth/pins/README.md and docs/board-bringup.md
+
+set_io --warn-no-port clk 21
+
+# Active-low reset (typical breakout user button / pull-up) — wire in wrapper top
+# set_io --warn-no-port rst_n 79
+
+# ---- Plain word bus (rename to match post-bridge top) ----
+# set_io --warn-no-port req_valid   ??
+# set_io --warn-no-port req_write   ??
+# set_io --warn-no-port req_addr[0] ??
+# ... req_addr[15], req_wdata[31:0], req_rdata[31:0], req_ready
+
+# Status / debug (optional)
+# set_io --warn-no-port core_idle_o ??
