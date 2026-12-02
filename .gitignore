@@ -2,3 +2,6 @@
 sim/build/
 *.vcd
 *.fst
+sim/build-small/
+synth/build/
+sim/build-gate/

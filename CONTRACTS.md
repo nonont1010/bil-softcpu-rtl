@@ -6,7 +6,7 @@
 | SoftISA VERSION | `0x0001_0000` (1C draft) |
 | MAGIC | `0x314C4942` |
 | Ratify on device? | **No** — host/chamber only |
-| RTL claim | PARITY digests for the chamber seven + unit rows listed in `README.md` (Verilator, MMIO-driven, RUN + STEP) — **sim only**; no synth/board claim |
+| RTL claim | PARITY digests for the chamber seven + unit rows listed in `README.md` (Verilator, MMIO-driven, RUN + STEP), also on the reduced synth config and the Yosys-synthesized iCE40 netlist (`docs/synth-status.md`) — **no board / on-hardware claim** |
 
 Refresh tip when claiming sim parity:
 

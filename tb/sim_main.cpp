@@ -33,7 +33,13 @@ namespace {
 // ---- DEVICE.md ---------------------------------------------------------------
 constexpr uint32_t kMagic = 0x314C4942u;
 constexpr uint32_t kVersion = 0x00010000u;
-constexpr uint32_t kHwCaps = 0xFFFF0100u;
+// HW_CAPS = {max_code[31:16] = min(65535, pages*4096), pages[15:0]}. The device
+// default is 256 pages; reduced synthesis builds are checked with --max-pages N.
+uint32_t g_max_pages = 256;
+uint32_t expected_hw_caps() {
+  const uint32_t code = g_max_pages * 4096u < 65535u ? g_max_pages * 4096u : 65535u;
+  return (code << 16) | g_max_pages;
+}
 
 constexpr uint16_t kOffMagic = 0x0000, kOffVersion = 0x0004, kOffHwCaps = 0x0008,
                    kOffStatus = 0x000C, kOffCmd = 0x0010, kOffLoadErr = 0x0014,
@@ -331,7 +337,7 @@ void run_vector(const Vec& v, bool step_mode) {
 void smoke() {
   expect_eq("MAGIC", rd(kOffMagic), kMagic);
   expect_eq("VERSION", rd(kOffVersion), kVersion);
-  expect_eq("HW_CAPS", rd(kOffHwCaps), kHwCaps);
+  expect_eq("HW_CAPS", rd(kOffHwCaps), expected_hw_caps());
   expect_eq("STATUS idle", rd(kOffStatus), ST_IDLE);
   check(top->core_idle, "core idle after reset");
   std::printf("%s smoke MAGIC/VERSION/HW_CAPS/STATUS idle\n", g_fail ? "FAIL:" : "OK:  ");
@@ -372,16 +378,49 @@ void protocol(const std::vector<Vec>& vecs) {
     wr(kOffCmd, CMD_COMMIT);
     expect_eq("COMMIT bad magic -> IMAGE", rd(kOffLoadErr), LERR_IMAGE);
   }
-  // pages > HW_CAPS.max_pages (256)
+  // pages > HW_CAPS.max_pages
   reset();
   {
     std::vector<uint8_t> img = {'B', 'I', 'L', '1'};
     img.resize(32, 0);
-    img[28] = 0x01; img[29] = 0x01;  // 257 pages
+    img[28] = static_cast<uint8_t>((g_max_pages + 1) & 0xFF);
+    img[29] = static_cast<uint8_t>((g_max_pages + 1) >> 8);
     wr(kOffCmd, CMD_BEGIN);
     stream_image(img);
     wr(kOffCmd, CMD_COMMIT);
-    expect_eq("COMMIT 257 pages -> PAGES", rd(kOffLoadErr), LERR_PAGES);
+    expect_eq("COMMIT max_pages+1 -> PAGES", rd(kOffLoadErr), LERR_PAGES);
+  }
+  // pages == max_pages is accepted; ST/LD at the last byte of the highest
+  // *addressable* page (data addresses are 16-bit, so at most 16 pages) round-trips;
+  // zeroize sweeps the whole mapped range.
+  reset();
+  {
+    const uint32_t reach = g_max_pages < 16 ? g_max_pages : 16;
+    const uint16_t a = static_cast<uint16_t>(reach * 4096 - 1);
+    const uint8_t alo = a & 0xFF, ahi = a >> 8;
+    const std::vector<uint8_t> code = {0x02, 0x5A, 0x04, alo, ahi, 0x02, 0x00,
+                                       0x03, alo, ahi, 0x09, 0x00};
+    std::vector<uint8_t> img = {'B', 'I', 'L', '1'};
+    img.resize(32, 0);
+    img[8] = static_cast<uint8_t>(code.size());
+    img[12] = 2;                          // caps = Out
+    img[16] = 100;                        // max_cycles
+    img[24] = 8;                          // max_out
+    img[28] = static_cast<uint8_t>(g_max_pages & 0xFF);
+    img[29] = static_cast<uint8_t>(g_max_pages >> 8);
+    img.insert(img.end(), code.begin(), code.end());
+    wr(kOffCmd, CMD_BEGIN);
+    stream_image(img);
+    wr(kOffCmd, CMD_COMMIT);
+    expect_eq("COMMIT pages==max_pages", rd(kOffLoadErr), LERR_OK);
+    wr(kOffCmd, CMD_RUN);
+    expect_eq("top-page ST/LD STATUS", rd(kOffStatus), ST_DONE);
+    expect_eq("top-page ST/LD OUT_LEN", rd(kOffOutLen), 1);
+    expect_eq("top-page ST/LD OUT_DATA", rd(kOffOutData), 0x5A);
+    expect_eq("top-page MEM_HIGH_WATER", rd(kOffMemHw) & 0xFFFF, reach);
+    wr(kOffCmd, CMD_ZERO);
+    expect_eq("full-range ZEROIZE STATUS", rd(kOffStatus), ST_DISPOSED);
+    expect_eq("full-range ZERO_VERIFIED", rd(kOffZero), 1);
   }
   // code_len > mapped bytes
   reset();
@@ -395,6 +434,50 @@ void protocol(const std::vector<Vec>& vecs) {
     stream_image(img);
     wr(kOffCmd, CMD_COMMIT);
     expect_eq("COMMIT code_len > pages*4096 -> VM_INIT", rd(kOffLoadErr), LERR_VM_INIT);
+  }
+
+  // Out buffer: 11 distinct bytes, OUT_DIGEST over a multi-byte buffer, and
+  // OUT_DATA word reads from every byte alignment (4-bank rotation + carry).
+  reset();
+  {
+    std::vector<uint8_t> out, code;
+    for (int i = 0; i < 11; ++i) {
+      const uint8_t v = static_cast<uint8_t>(0x11 * (i + 1) + i);
+      out.push_back(v);
+      code.push_back(0x02); code.push_back(v);  // LDI v
+      code.push_back(0x09);                     // OUT
+    }
+    code.push_back(0x00);                       // HALT
+    std::vector<uint8_t> img = {'B', 'I', 'L', '1'};
+    img.resize(32, 0);
+    img[8] = static_cast<uint8_t>(code.size());
+    img[12] = 2;
+    img[16] = 200;                              // max_cycles
+    img[24] = 16;                               // max_out
+    img[28] = 1;
+    img.insert(img.end(), code.begin(), code.end());
+    load_ok("out11", img);
+    wr(kOffCmd, CMD_RUN);
+    expect_eq("out11 STATUS", rd(kOffStatus), ST_DONE);
+    expect_eq("out11 OUT_LEN", rd(kOffOutLen), out.size());
+    check(read_digest(kOffOutDig) == Sha256::digest(out), "out11 OUT_DIGEST == sha256(out)");
+    for (uint32_t start = 0; start < 12; ++start) {
+      wr(kOffOutIdx, start);
+      expect_eq("out11 OUT_READ_IDX set", rd(kOffOutIdx), start);
+      uint32_t idx = start;
+      for (int pass = 0; pass < 3 && idx < out.size(); ++pass) {
+        uint32_t want = 0, n = 0;
+        for (uint32_t i = 0; i < 4; ++i)
+          if (idx + i < out.size()) { want |= uint32_t(out[idx + i]) << (8 * i); ++n; }
+        expect_eq("out11 OUT_DATA@" + std::to_string(idx), rd(kOffOutData), want);
+        idx += n;
+        expect_eq("out11 OUT_READ_IDX adv", rd(kOffOutIdx), idx);
+      }
+    }
+    wr(kOffCmd, CMD_ZERO);
+    expect_eq("out11 ZEROIZE STATUS", rd(kOffStatus), ST_DISPOSED);
+    expect_eq("out11 ZERO_VERIFIED", rd(kOffZero), 1);
+    expect_eq("out11 OUT_DATA zeroed", rd(kOffOutData), 0);
   }
 
   // Loaded: BEGIN_LOAD is BUSY; trailing image bytes beyond code_len are
@@ -427,6 +510,8 @@ int main(int argc, char** argv) {
   std::string vec_dir;
   for (int i = 1; i < argc; ++i)
     if (std::strcmp(argv[i], "--vectors") == 0 && i + 1 < argc) vec_dir = argv[++i];
+    else if (std::strcmp(argv[i], "--max-pages") == 0 && i + 1 < argc)
+      g_max_pages = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 0));
 
   top = new Vtb_top;
   reset();

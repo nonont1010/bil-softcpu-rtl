@@ -4,11 +4,19 @@
 #   make -C sim parity    smoke + protocol checks + PARITY vectors (tb/vectors)
 #   make -C sim vectors   regenerate tb/vectors from ../bilkrnl (read-only)
 #   make -C sim vectors-check
+#   make -C sim parity-small  same TB/vectors on the reduced synth config
+#                             (MAX_PAGES=2, OUT_DEPTH=256; separate build dir)
+#   make -C sim parity-all    parity + parity-small
+#   make -C sim parity-gate   same TB/vectors on the Yosys-synthesized iCE40
+#                             netlist (needs sv2v + yosys; runs `make -C synth synth`)
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
 TB       := $(ROOT)/tb
-BUILD    := $(ROOT)/sim/build
+# Device parameters (defaults = full device). Overridden for `parity-small`.
+MAX_PAGES ?= 256
+OUT_DEPTH ?= 4096
+BUILD    ?= $(ROOT)/sim/build
 VECDIR   := $(TB)/vectors
 
 VERILATOR ?= $(shell command -v verilator 2>/dev/null)
@@ -16,17 +24,18 @@ VERILATOR ?= $(shell command -v verilator 2>/dev/null)
 TOP      := tb_top
 EXE      := $(BUILD)/V$(TOP)
 
-SV_SRCS  := \
+DUT_SRCS ?= \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_softisa_core.sv \
 	$(RTL)/bil_softcpu_mmio.sv \
-	$(RTL)/bil_softcpu_top.sv \
-	$(TB)/tb_top.sv
+	$(RTL)/bil_softcpu_top.sv
+VFLAGS   ?=
+SV_SRCS  := $(DUT_SRCS) $(TB)/tb_top.sv
 
 CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
-.PHONY: smoke parity all clean check-verilator vectors vectors-check
+.PHONY: smoke parity parity-small parity-all parity-gate all clean check-verilator vectors vectors-check
 
 all: parity
 
@@ -43,16 +52,33 @@ $(EXE): $(SV_SRCS) $(CPP_SRCS) | check-verilator
 	@mkdir -p $(BUILD)
 	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
 	  --top-module $(TOP) \
+	  -GMAX_PAGES=$(MAX_PAGES) -GOUT_DEPTH=$(OUT_DEPTH) $(VFLAGS) \
 	  -Mdir $(BUILD) \
 	  $(SV_SRCS) $(CPP_SRCS) \
 	  -CFLAGS -std=c++17 \
 	  -o V$(TOP)
 
 smoke: $(EXE)
-	$(EXE)
+	$(EXE) --max-pages $(MAX_PAGES)
 
 parity: $(EXE) $(VECS)
-	$(EXE) --vectors $(VECDIR)
+	$(EXE) --vectors $(VECDIR) --max-pages $(MAX_PAGES)
+
+# Synthesis-sized device: same RTL, same vectors, small RAM / out buffer.
+parity-small:
+	$(MAKE) parity MAX_PAGES=2 OUT_DEPTH=256 BUILD=$(ROOT)/sim/build-small
+
+parity-all: parity parity-small
+
+# Post-synthesis parity: the netlist that would be placed and routed, simulated
+# with Yosys' iCE40 cell models. Config = synth/Makefile defaults.
+SYNTH_PAGES ?= 2
+SYNTH_OUT   ?= 2048
+parity-gate:
+	$(MAKE) -C $(ROOT)/synth synth MAX_PAGES=$(SYNTH_PAGES) OUT_DEPTH=$(SYNTH_OUT)
+	$(MAKE) parity MAX_PAGES=$(SYNTH_PAGES) OUT_DEPTH=$(SYNTH_OUT) \
+	  BUILD=$(ROOT)/sim/build-gate VFLAGS=-DBIL_NETLIST \
+	  DUT_SRCS="$(ROOT)/synth/build/ice40_netlist.v $(shell yosys-config --datdir 2>/dev/null || /home/linuxbrew/.linuxbrew/bin/yosys-config --datdir)/ice40/cells_sim.v"
 
 vectors:
 	python3 $(ROOT)/tools/gen_vectors.py
@@ -61,4 +87,4 @@ vectors-check:
 	python3 $(ROOT)/tools/gen_vectors.py --check
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate

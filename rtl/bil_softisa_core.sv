@@ -97,10 +97,14 @@ module bil_softisa_core #(
   logic [7:0]  lo_q;
   logic [15:0] addr_q;
   logic [63:0] cycles_q;
-  logic [63:0] max_cycles_q;
   logic [31:0] out_len_q;
-  logic [31:0] max_out_q;
-  logic [15:0] max_pages_q;
+  // Program limits are NOT copied: `*_i` come straight from the controller's
+  // header register file, which is stable from COMMIT_LOAD until the
+  // clear that also resets this core (BEGIN_LOAD / RESET_ZEROIZE). Saves
+  // 112 flops (phase B area; see docs/synth-status.md).
+  wire [63:0]  max_cycles_q = max_cycles_i;
+  wire [31:0]  max_out_q    = max_out_i;
+  wire [15:0]  max_pages_q  = max_pages_i;
   logic [15:0] hw_q;
   logic [31:0] exit_kind_q;
   logic [31:0] fault_q;
@@ -163,10 +167,7 @@ module bil_softisa_core #(
       lo_q         <= '0;
       addr_q       <= '0;
       cycles_q     <= '0;
-      max_cycles_q <= '0;
       out_len_q    <= '0;
-      max_out_q    <= '0;
-      max_pages_q  <= '0;
       hw_q         <= '0;
       exit_kind_q  <= '0;
       fault_q      <= '0;
@@ -180,10 +181,7 @@ module bil_softisa_core #(
       lo_q         <= '0;
       addr_q       <= '0;
       cycles_q     <= '0;
-      max_cycles_q <= '0;
       out_len_q    <= '0;
-      max_out_q    <= '0;
-      max_pages_q  <= '0;
       hw_q         <= '0;
       exit_kind_q  <= '0;
       fault_q      <= '0;
@@ -194,10 +192,7 @@ module bil_softisa_core #(
       acc_q        <= '0;
       caps_q       <= caps_i;
       cycles_q     <= '0;
-      max_cycles_q <= max_cycles_i;
       out_len_q    <= '0;
-      max_out_q    <= max_out_i;
-      max_pages_q  <= max_pages_i;
       hw_q         <= '0;
       exit_kind_q  <= '0;
       fault_q      <= '0;

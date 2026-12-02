@@ -5,7 +5,10 @@
 
 `timescale 1ns / 1ps
 
-module tb_top (
+module tb_top #(
+    parameter int OUT_DEPTH = 4096,
+    parameter int MAX_PAGES = 256
+) (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        req_valid,
@@ -17,7 +20,12 @@ module tb_top (
     output logic        core_idle
 );
 
+`ifdef BIL_NETLIST
+  // Post-synthesis netlist (parameters already resolved by chparam).
   bil_softcpu_top u_dut (
+`else
+  bil_softcpu_top #(.OUT_DEPTH(OUT_DEPTH), .MAX_PAGES(MAX_PAGES)) u_dut (
+`endif
       .clk(clk), .rst_n(rst_n),
       .req_valid(req_valid), .req_write(req_write), .req_addr(req_addr),
       .req_wdata(req_wdata), .req_rdata(req_rdata), .req_ready(req_ready),
