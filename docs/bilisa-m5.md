@@ -24,7 +24,7 @@ dirs (`synth/build/`, `synth/build-bridge/`). BilISA writes `synth/build-bilisa/
 | Base-and-bound | Still acct `max_pages` / `mem_bytes` (no MMU/TLB) |
 | Dirty-page zeroize | Dispose clears dirty pages + out buffer, then readback verify → `zero_verified_o` |
 | Synth target (ice40) | `make -C synth bilisa` — Yosys only; HX8K P&R does not fit |
-| Synth + P&R (ECP5) | `make -C synth bilisa-ecp5` — default LFE5U-45F CABGA381, unconstrained |
+| Synth + P&R (ECP5) | `make -C synth bilisa-ecp5` — pin-light `bil_bilisa_fpga_top`, default LFE5U-45F CABGA381, unconstrained |
 
 ## Size / fit
 
@@ -44,7 +44,9 @@ Measured (Yosys `synth_ice40 -dff`, seed flow 2026-12-02):
 | `SB_RAM40_4K` | 32 | Banked guest RAM (multiport → duplicated BRAMs) |
 
 **iCE40 HX8K nextpnr does not fit** (~27k LC vs 7680; `make -C synth bilisa-pnr` expected fail).
-**ECP5 P&R** is the M5 fit path: `make -C synth bilisa-ecp5` (default `--45k`). Still
+**ECP5 P&R** is the M5 fit path: `make -C synth bilisa-ecp5` (default `--45k`) on
+`rtl/bil_bilisa_fpga_top.sv` (folds digests/debug into `observe_o` so the package is
+not IO-bound). Bare `bil_bilisa_top` is IO-heavy and fails P&R on 45F. Still
 unconstrained pins / no board bring-up — **do not claim on-silicon success.**
 
 ## LiteX host / XL array (timeboxed stubs)

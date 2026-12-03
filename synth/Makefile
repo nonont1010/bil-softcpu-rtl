@@ -72,6 +72,16 @@ SV_SRCS := \
 	$(RTL)/bil_bilisa_top.sv
 BUILD   := $(ROOT)/synth/build-bilisa
 V_OUT   := bil_bilisa.v
+else ifeq ($(TOP),bil_bilisa_fpga_top)
+SV_SRCS := \
+	$(RTL)/bil_sha256.sv \
+	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_core.sv \
+	$(RTL)/bil_bilisa_mem.sv \
+	$(RTL)/bil_bilisa_top.sv \
+	$(RTL)/bil_bilisa_fpga_top.sv
+BUILD   := $(ROOT)/synth/build-bilisa-fpga
+V_OUT   := bil_bilisa_fpga.v
 else
 BUILD   ?= $(ROOT)/synth/build
 endif
@@ -80,6 +90,10 @@ V_OUT ?= bil_softcpu.v
 
 # MAX_PAGES / OUT_DEPTH stamp: re-synthesize when the config changes.
 ifeq ($(TOP),bil_bilisa_top)
+CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
+YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
+	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
+else ifeq ($(TOP),bil_bilisa_fpga_top)
 CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
 	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
@@ -111,12 +125,14 @@ bilisa bilisa-synth:
 bilisa-pnr:
 	$(MAKE) pnr TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
-# BilISA ECP5 fit path (default LFE5U-45F). Override with ECP5_DEVICE=--25k / --85k.
+# BilISA ECP5 fit path (default LFE5U-45F). Uses pin-light `bil_bilisa_fpga_top`
+# so wide digests/debug ports do not exhaust TRELLIS_IO. Override with
+# ECP5_DEVICE=--25k / --85k. Unconstrained — not board-ready.
 bilisa-ecp5:
-	$(MAKE) ecp5-pnr TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+	$(MAKE) ecp5-pnr TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
 bilisa-ecp5-synth:
-	$(MAKE) ecp5-synth TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+	$(MAKE) ecp5-synth TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
 check-tools:
 	@missing=""; for t in sv2v yosys nextpnr-ice40; do \
@@ -228,4 +244,5 @@ report-ecp5: report-ecp5-yosys
 	@grep -E 'TRELLIS_SLICE|LUT4|DP16KD|IOLOGIC|DCCA|Max frequency|Info: Device utilisation' $(BUILD)/pnr-ecp5.log | tail -n 20
 
 clean:
-	rm -rf $(ROOT)/synth/build $(ROOT)/synth/build-bridge $(ROOT)/synth/build-bilisa
+	rm -rf $(ROOT)/synth/build $(ROOT)/synth/build-bridge $(ROOT)/synth/build-bilisa \
+		$(ROOT)/synth/build-bilisa-fpga
