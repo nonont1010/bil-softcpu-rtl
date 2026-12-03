@@ -69,6 +69,7 @@ else ifeq ($(TOP),bil_bilisa_top)
 SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_xl_array.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv
@@ -88,6 +89,7 @@ else ifeq ($(TOP),bil_bilisa_fpga_top)
 SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_xl_array.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv \

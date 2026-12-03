@@ -13,7 +13,8 @@ module bil_bilisa_fpga_top #(
     parameter int OUT_DEPTH = 256,
     parameter int XL_M_MAX  = 2,
     parameter int XL_N_MAX  = 2,
-    parameter int XL_K_MAX  = 8
+    parameter int XL_K_MAX  = 8,
+    parameter int XL_ARRAY  = 0
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -65,7 +66,8 @@ module bil_bilisa_fpga_top #(
       .OUT_DEPTH(OUT_DEPTH),
       .XL_M_MAX(XL_M_MAX),
       .XL_N_MAX(XL_N_MAX),
-      .XL_K_MAX(XL_K_MAX)
+      .XL_K_MAX(XL_K_MAX),
+      .XL_ARRAY(XL_ARRAY)
   ) u_dut (
       .clk(clk), .rst_n(rst_n),
       .tariff_i(TARIFF), .caps_i(CAPS),

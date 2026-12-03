@@ -15,6 +15,7 @@
 # BilISA (`bilisa/2`, 3A M4) -- separate device/TB, SoftISA targets above are untouched:
 #   make -C sim bilisa-smoke    idle probe only (no parity claim)
 #   make -C sim bilisa-parity   bilkrnl v2_* + v2t2_* vectors + 256-row corpus, digests in RTL
+#   make -C sim bilisa-parity-scalar   same, XL_ARRAY=0 (legacy scalar tile)
 #   make -C sim bilisa-vectors / bilisa-vectors-check   regenerate / drift-check tb/bilisa_vectors
 #   make -C sim bilisa-dpi      bilisa-parity PLUS per-retire lockstep vs the real bilkrnl C oracle
 #                               (bil_bilisa_step); compiles $(BILKRNL_ROOT)/softcpu/qemu/{bil_bilisa,
@@ -49,7 +50,7 @@ SV_SRCS  := $(DUT_SRCS) $(TB)/tb_top.sv
 CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
-.PHONY: bilisa-smoke bilisa-parity bilisa-vectors bilisa-vectors-check bilisa-dpi
+.PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
@@ -124,12 +125,16 @@ parity-gate:
 BI_BUILD  ?= $(ROOT)/sim/build-bilisa
 BI_PAGES  ?= 16
 BI_OUT    ?= 4096
+# XL_ARRAY=1 (default for sim): weight-stationary PE array; 0 = legacy scalar tile.
+# Architectural BKART2 cycles/digests are identical either way (ADR-0002).
+XL_ARRAY  ?= 1
 BI_TOP    := bil_bilisa_top
 BI_EXE    := $(BI_BUILD)/V$(BI_TOP)
 BI_VECDIR := $(TB)/bilisa_vectors
 BI_SRCS   := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_xl_array.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv
@@ -139,7 +144,7 @@ $(BI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp | check-verilator
 	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
-	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) \
 	  -Mdir $(BI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS -std=c++17 \
@@ -174,7 +179,7 @@ $(DPI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp $(DPI_ORACLE) | check-verilator
 	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
-	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) \
 	  -Mdir $(DPI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS "-std=c++17 -DBIL_LOCKSTEP -I$(ORACLE_DIR)" \
@@ -215,6 +220,19 @@ bilisa-bridge-smoke: $(BB_EXE)
 bilisa-bridge-parity: $(BB_EXE) $(wildcard $(BI_VECDIR)/*)
 	$(BB_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES) --subset $(BRIDGE_SUBSET)
 
+# Same vectors on the legacy scalar tile (XL_ARRAY=0), separate build dir.
+bilisa-parity-scalar:
+	$(MAKE) bilisa-parity XL_ARRAY=0 BI_BUILD=$(ROOT)/sim/build-bilisa-scalar
+
+# Extra tile shapes (odd M/N, ragged 4x4 edges, 16x16) vs host matmul + closed-form cycles.
+# Runs on the XL_ARRAY build under test; use XL_ARRAY=0 for the scalar tile.
+bilisa-xl-sweep: $(BI_EXE) $(wildcard $(TB)/bilisa_xl_sweep/*)
+	python3 $(ROOT)/tools/gen_bilisa_xl_sweep.py --check
+	$(BI_EXE) --vectors $(TB)/bilisa_xl_sweep --ram-pages $(BI_PAGES)
+
+bilisa-xl-sweep-scalar:
+	$(MAKE) bilisa-xl-sweep XL_ARRAY=0 BI_BUILD=$(ROOT)/sim/build-bilisa-scalar
+
 bilisa-vectors:
 	python3 $(ROOT)/tools/gen_bilisa_vectors.py
 
@@ -230,4 +248,5 @@ vectors-check:
 clean:
 	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
 	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi \
-	  $(ROOT)/sim/build-bilisa-bridge
+	  $(ROOT)/sim/build-bilisa-bridge \
+	  $(ROOT)/sim/build-bilisa-scalar

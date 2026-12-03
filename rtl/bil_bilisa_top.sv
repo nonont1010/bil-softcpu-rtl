@@ -30,7 +30,10 @@ module bil_bilisa_top #(
     parameter int OUT_DEPTH = 256,
     parameter int XL_M_MAX  = 2,
     parameter int XL_N_MAX  = 2,
-    parameter int XL_K_MAX  = 8
+    parameter int XL_K_MAX  = 8,
+    parameter int XL_ARRAY  = 0,
+    parameter int XL_PE_R   = 4,
+    parameter int XL_PE_C   = 4
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -137,7 +140,8 @@ module bil_bilisa_top #(
   logic [15:0] core_tariff_i;
 
   bil_bilisa_core #(
-      .OUT_AW(OUT_AW), .XL_M_MAX(XL_M_MAX), .XL_N_MAX(XL_N_MAX), .XL_K_MAX(XL_K_MAX)
+      .OUT_AW(OUT_AW), .XL_M_MAX(XL_M_MAX), .XL_N_MAX(XL_N_MAX), .XL_K_MAX(XL_K_MAX),
+      .XL_ARRAY(XL_ARRAY), .XL_PE_R(XL_PE_R), .XL_PE_C(XL_PE_C)
   ) u_core (
       .clk(clk), .rst_n(rst_n),
       .init_i(core_init), .entry_i(core_entry), .caps_i(core_caps_i),

@@ -68,15 +68,52 @@ Still unconstrained pins / no board bring-up — **do not claim on-silicon succe
   registered-request CSR bus; `make -C sim bilisa-bridge-parity` replays the full vector set
   through it. CSR map + LiteX/Wishbone attach sketch: `docs/bilisa-host-bridge.md`. No LiteX SoC,
   no Wishbone adapter RTL, no board.
-- **Weight-stationary XL array:** RTL still uses the scalar int8 tile from M4 (`tariff_id=2`).
-  A small systolic array is a later physical speedup and must not change BKART2 cycles
-  (ADR-0002).
+- **Weight-stationary XL array:** sim-landed (see below); synth default stays scalar.
+
+## XL weight-stationary PE array (`XL_ARRAY`)
+
+`rtl/bil_bilisa_xl_array.sv` — int8 × int8 → i32, **4×4** PE grid (`XL_PE_R`/`XL_PE_C`,
+default 4×4 = 16 = `XL_PE_LANES`). One call advances a block of the tile by one k-slice:
+`psum_o[r][c] = psum_i[r][c] + a[r]·w[c]`. Weights are latched per column block and stay
+resident while activation row blocks sweep past (weight-stationary); partial sums live in the
+core's architectural `t_acc_q`, so no PE state is visible to the guest.
+
+| `XL_ARRAY` | Behaviour | Where |
+|------------|-----------|-------|
+| `0` (default) | Legacy scalar tile: all `M·N` MACs of a pulse in one clock | synth (`bilisa`, `bilisa-ecp5`) |
+| `1` | `sys.pulse_mac` runs `C_XL_PULSE`: per column block 1 clk weight load + 1 clk per row block | `make -C sim` (default `XL_ARRAY ?= 1`) |
+
+Contract (ADR-0002): physical parallelism does **not** change the tariff.
+
+- BKART2 `cycles` are still charged in `C_EX` as `1 + ceil(M·N / XL_PE_LANES)` per pulse
+  (closed form, unchanged). `C_XL_PULSE` charges nothing; it is wall-clock microsequencing
+  inside one architectural pulse, after budget/fault checks.
+- Wall-clock is **not** claimed to shrink: array mode takes `NB·(1+MB)` clocks per pulse
+  (`MB=ceil(M/4)`, `NB=ceil(N/4)`) vs 1 for the scalar tile, in exchange for 16 multipliers
+  instead of `M_MAX·N_MAX` (256 at sim 16×16). Only the area/fit story changes.
+- No new opcodes, encodings, CSRs, or digest/golden churn.
+
+Proof:
+
+```bash
+make -C sim bilisa-parity          # XL_ARRAY=1: all v2_*/v2t2_*/corpus digests+cycles
+make -C sim bilisa-parity-scalar   # XL_ARRAY=0: same vectors, legacy tile (clocks == pre-array)
+make -C sim bilisa-xl-sweep        # 18 extra shapes (odd M/N, ragged 4×4 edges, 16×16, K=33)
+make -C sim bilisa-xl-sweep-scalar
+```
+
+The pinned `v2t2_*` tiles are only 2×3×4 and 8×8×16, so `tools/gen_bilisa_xl_sweep.py` adds
+`tb/bilisa_xl_sweep/*.vec`, with `out_digest` from a host i64 matmul and `cycles` from the
+M3 closed form (independent of the RTL; BKART2/code digest are still recomputed by the
+harness). The sweep fails if the array's block schedule is mis-indexed.
 
 ## Honesty checklist
 
 - [x] `make -C sim bilisa-parity` green on the full vector set (including `v2t2_*`)
 - [x] SoftISA `parity` / `synth` / `bridge` untouched in intent (separate tops/build dirs)
 - [x] ECP5 nextpnr fit path (`bilisa-ecp5`) — unconstrained; no board claim
+- [~] Weight-stationary XL array — **sim only** (`XL_ARRAY=1`, 4×4, parity + sweep green);
+  synth default `XL_ARRAY=0`; not yet synthesized/measured, no wall-clock speedup claim
 - [ ] Physical board bring-up — **not started**
 - [~] LiteX host bus — **partial / sim only**: registered-request CSR bridge + Verilator parity
   (`bilisa-bridge-parity`); no LiteX SoC build, no Wishbone adapter, no board
