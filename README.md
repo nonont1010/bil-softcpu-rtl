@@ -23,7 +23,7 @@ tb/      Verilator C++ harness (sim_main.cpp), tb_top.sv, vectors/*.vec (PARITY)
 tools/   gen_vectors.py — builds tb/vectors from ../bilkrnl (read-only)
 sim/     Makefile + run-smoke.sh / run-parity.sh
 synth/   sv2v + Yosys + nextpnr-ice40 flow (HX8K), ECP5 sizing; docs/synth-status.md
-docs/    bus / board / HW_CAPS notes, PARITY status
+docs/    bus / board / HW_CAPS notes, PARITY status (Phase C: board-bringup.md)
 ```
 
 ## Run
@@ -60,7 +60,9 @@ iCE40 netlist, and `make -C synth` places and routes it on an HX8K (97 % LCs, 20
 [`docs/synth-status.md`](docs/synth-status.md) for the `max_pages` / out-buffer / bus decisions and caveats).
 
 Not yet claimed: the B3.4 lowered rows (`add_imm`; the other two reuse `halt`), the sealed
-negative twins (`*_fail`, no PARITY digests), any board or on-hardware run, pin-level timing. See
+negative twins (`*_fail`, no PARITY digests), any board or on-hardware run, pin-level timing.
+Phase C planning (no board required yet): [`docs/board-bringup.md`](docs/board-bringup.md),
+[`docs/bus-registered-request.md`](docs/bus-registered-request.md), `synth/pins/`. See
 [`docs/parity-status.md`](docs/parity-status.md) for what each check proves, RTL-vs-C
 deviations (out buffer depth, bus wait states), and the `VERSION` freeze condition.
 
