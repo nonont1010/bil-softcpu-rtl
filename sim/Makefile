@@ -9,6 +9,8 @@
 #   make -C sim parity-all    parity + parity-small
 #   make -C sim parity-gate   same TB/vectors on the Yosys-synthesized iCE40
 #                             netlist (needs sv2v + yosys; runs `make -C synth synth`)
+#   make -C sim bridge-smoke / bridge-parity
+#                             same harness through bil_softcpu_req_bridge (registered bus)
 #
 # BilISA (`bilisa/2`, 3A M4) -- separate device/TB, SoftISA targets above are untouched:
 #   make -C sim bilisa-smoke    idle probe only (no parity claim)
@@ -41,7 +43,8 @@ CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-vectors bilisa-vectors-check
-.PHONY: smoke parity parity-small parity-all parity-gate all clean check-verilator vectors vectors-check
+.PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
+.PHONY: all clean check-verilator vectors vectors-check
 
 all: parity
 
@@ -75,6 +78,29 @@ parity-small:
 	$(MAKE) parity MAX_PAGES=2 OUT_DEPTH=256 BUILD=$(ROOT)/sim/build-small
 
 parity-all: parity parity-small
+
+# Registered-request bridge (Phase C): same C++ harness, tb_bridge_top wraps
+# bil_softcpu_req_bridge -> bil_softcpu_top. Separate build dir.
+BR_BUILD ?= $(ROOT)/sim/build-bridge
+BR_TOP   := tb_bridge_top
+BR_EXE   := $(BR_BUILD)/V$(BR_TOP)
+BR_SRCS  := $(DUT_SRCS) $(RTL)/bil_softcpu_req_bridge.sv $(TB)/tb_bridge_top.sv
+
+$(BR_EXE): $(BR_SRCS) $(CPP_SRCS) | check-verilator
+	@mkdir -p $(BR_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(BR_TOP) \
+	  -GMAX_PAGES=$(MAX_PAGES) -GOUT_DEPTH=$(OUT_DEPTH) \
+	  -Mdir $(BR_BUILD) \
+	  $(BR_SRCS) $(CPP_SRCS) \
+	  -CFLAGS "-std=c++17 -DBIL_BRIDGE_TB" \
+	  -o V$(BR_TOP)
+
+bridge-smoke: $(BR_EXE)
+	$(BR_EXE) --max-pages $(MAX_PAGES)
+
+bridge-parity: $(BR_EXE) $(VECS)
+	$(BR_EXE) --vectors $(VECDIR) --max-pages $(MAX_PAGES)
 
 # Post-synthesis parity: the netlist that would be placed and routed, simulated
 # with Yosys' iCE40 cell models. Config = synth/Makefile defaults.
@@ -128,4 +154,5 @@ vectors-check:
 	python3 $(ROOT)/tools/gen_vectors.py --check
 
 clean:
-	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate $(ROOT)/sim/build-bilisa
+	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
+	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa

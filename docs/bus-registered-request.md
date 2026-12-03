@@ -1,12 +1,13 @@
-# Registered request bridge (Phase C sketch)
+# Registered request bridge (Phase C)
 
 The synthesizable device (`bil_softcpu_top`) keeps **`req_ready` and `req_rdata` combinational**
 in the current cycle's `req_addr`, `req_write`, `req_valid`, and (for `OUT_DATA`) `req_wdata`.
 That is fine for Verilator TB cycles that hold inputs stable; it is **not** acceptable at FPGA
 pins without registering the host request (`docs/synth-status.md`).
 
-This note defines the bridge contract. Implementation sketch:
-`rtl/sketch/bil_softcpu_req_bridge_sketch.sv` (excluded from `make -C synth` until integrated).
+**Implementation:** `rtl/bil_softcpu_req_bridge.sv` (promoted from the former sketch under
+`rtl/sketch/`). Verilator: `make -C sim bridge-smoke` / `bridge-parity`. Optional synth top:
+`make -C synth bridge` (writes `synth/build-bridge/`; still unconstrained PCF — not board-ready).
 
 ## Goals
 
@@ -29,6 +30,8 @@ dev_rdata   → combinational from device (capture when dev_ready)
 dev_ready   ← from device
 ```
 
+Fabric-facing ports on the bridge are named `host_*` (same protocol as the device bus).
+
 ## Bridge FSM (minimal)
 
 ```text
@@ -39,18 +42,21 @@ RESPOND:  present dev_rdata to host; deassert dev_valid next cycle
 ```
 
 **`OUT_DATA` caveat:** the MMIO controller may use `req_wdata` in the same cycle as a read
-(`OUT_READ_IDX` write path). The bridge must latch **wdata at LATCH** even for reads, matching
+(`OUT_READ_IDX` write path). The bridge latches **wdata at LATCH** even for reads, matching
 `tb/sim_main.cpp` behaviour.
 
 ## Timing budget
 
 Post-route Fmax on HX8K **`clk` alone** was ~42 MHz at 12 MHz goal (`docs/synth-status.md`).
-Pin-to-pin paths through combinational `req_rdata` were **unconstrained** (`<async>` in nextpnr).
-After registration, re-run P&R with `--pcf` and constrain:
+Pin-to-pin paths through combinational `req_rdata` were **unconstrained** (`<async>` in nextpnr)
+on the bare device top. After registration (`make -C synth bridge`), re-run P&R with a real
+`--pcf` and constrain:
 
 - `clk` period
-- `req_ready` (or fabric `ack`) output delay
+- `host_ready` (or fabric `ack`) output delay
 - Input setup on registered request inputs
+
+Constrained pin timing is **not** claimed yet (stub PCF only).
 
 ## Fabric mapping (TBD)
 
@@ -66,10 +72,11 @@ Long `req_ready` low intervals (`RUN`, `RESET_ZEROIZE`) may require **poll-only*
 
 ## Verification before silicon
 
-1. `make -C sim parity` — device RTL unchanged.
-2. When the bridge is integrated: add a **wrapper TB** or bind the sketch module in Verilator with
-   back-to-back random stall on `dev_ready`.
-3. `make -C sim parity-gate` on the synthesized netlist **after** the bridge is in the Yosys top.
+1. `make -C sim parity` — device RTL path unchanged.
+2. `make -C sim bridge-parity` — same vectors through `bil_softcpu_req_bridge`.
+3. `make -C synth` — default device top; `make -C synth bridge` — registered top (flow check).
+4. `make -C sim parity-gate` on the synthesized **device** netlist remains the gate-level bar;
+   bridge gate-level is optional / not yet a CI claim.
 
-No RTL change in the device core is required for the first bridge revision — only the wrapper
-and synthesis top module name change.
+No RTL change in the device core is required for this bridge revision — only the wrapper
+and optional synthesis top module name change.

@@ -1,8 +1,10 @@
-# Verilator build trees
+# Verilator / synth build trees
 sim/build/
 *.vcd
 *.fst
 sim/build-small/
+sim/build-bridge/
 synth/build/
+synth/build-bridge/
 sim/build-gate/
 sim/build-bilisa/
