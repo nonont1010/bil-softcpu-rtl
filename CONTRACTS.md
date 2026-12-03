@@ -14,7 +14,7 @@
 |-------|-------|
 | bilkrnl | `0d51eb0` (`tests/bilisa/` fixtures + goldens; M3 `v2t2_*` + tariff-1 `v2_*`) |
 | Contract | `softcpu/qemu/bil_bilisa.{h,c}`, `docs/isa/bilisa-rv32i.md`, `docs/isa/xl-sys.md` M3, BKART2 (`isa_id=2`, `isa_version=2`) |
-| RTL claim | `tariff_id = 1` (20 `v2_*` + 256-case corpus) **and** `tariff_id = 2` (4 named `v2t2_*` tensor jobs), Verilator (`make -C sim bilisa-parity`) — **no XL_GFX, no DPI lockstep, no synthesis or board claim** (`docs/bilisa-status.md`) |
+| RTL claim | `tariff_id = 1` (20 `v2_*` + 256-case corpus) **and** `tariff_id = 2` (4 named `v2t2_*` tensor jobs), Verilator (`make -C sim bilisa-parity`) — per-retire lockstep vs `bil_bilisa_step` over the same vectors (`make -C sim bilisa-dpi`, links bilkrnl C read-only; Verilator C++ harness, not SV DPI) — **no XL_GFX, no synthesis-netlist or board claim** (`docs/bilisa-status.md`) |
 
 Vectors in `tb/bilisa_vectors/` come from `tools/gen_bilisa_vectors.py` (`make -C sim bilisa-vectors-check`).
 

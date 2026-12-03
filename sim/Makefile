@@ -16,6 +16,10 @@
 #   make -C sim bilisa-smoke    idle probe only (no parity claim)
 #   make -C sim bilisa-parity   bilkrnl v2_* + v2t2_* vectors + 256-row corpus, digests in RTL
 #   make -C sim bilisa-vectors / bilisa-vectors-check   regenerate / drift-check tb/bilisa_vectors
+#   make -C sim bilisa-dpi      bilisa-parity PLUS per-retire lockstep vs the real bilkrnl C oracle
+#                               (bil_bilisa_step); compiles $(BILKRNL_ROOT)/softcpu/qemu/{bil_bilisa,
+#                               bil_isa,sha256}.c with cc (default BILKRNL_ROOT=../bilkrnl). SKIPs
+#                               (exit 0, loud message) if the oracle sources are missing.
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -42,7 +46,7 @@ SV_SRCS  := $(DUT_SRCS) $(TB)/tb_top.sv
 CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
-.PHONY: bilisa-smoke bilisa-parity bilisa-vectors bilisa-vectors-check
+.PHONY: bilisa-smoke bilisa-parity bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
 
@@ -143,6 +147,45 @@ bilisa-smoke: $(BI_EXE)
 bilisa-parity: $(BI_EXE) $(wildcard $(BI_VECDIR)/*)
 	$(BI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES)
 
+# ---- BilISA per-retire lockstep vs the bilkrnl C oracle (read-only link) ----------------
+# Same RTL + same TB source as bilisa-parity, built with -DBIL_LOCKSTEP and linked against
+# the unmodified bilkrnl C sources (no fork of semantics). Separate build dir; stock bilkrnl
+# verify.sh and the SoftISA targets do not depend on this.
+BILKRNL_ROOT ?= $(abspath $(ROOT)/../bilkrnl)
+ORACLE_DIR   := $(BILKRNL_ROOT)/softcpu/qemu
+ORACLE_SRCS  := $(ORACLE_DIR)/bil_bilisa.c $(ORACLE_DIR)/bil_isa.c $(ORACLE_DIR)/sha256.c
+DPI_BUILD    ?= $(ROOT)/sim/build-bilisa-dpi
+DPI_EXE      := $(DPI_BUILD)/V$(BI_TOP)
+DPI_ORACLE   := $(DPI_BUILD)/liboracle.a
+CC           ?= cc
+
+$(DPI_ORACLE): $(ORACLE_SRCS) $(wildcard $(ORACLE_DIR)/*.h)
+	@mkdir -p $(DPI_BUILD)/oracle
+	@for f in $(ORACLE_SRCS); do \
+	  $(CC) -O2 -std=c11 -Wall -c -I$(ORACLE_DIR) -o $(DPI_BUILD)/oracle/$$(basename $$f .c).o $$f || exit 1; \
+	done
+	ar rcs $@ $(DPI_BUILD)/oracle/*.o
+
+$(DPI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp $(DPI_ORACLE) | check-verilator
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(BI_TOP) \
+	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
+	  -Mdir $(DPI_BUILD) \
+	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
+	  -CFLAGS "-std=c++17 -DBIL_LOCKSTEP -I$(ORACLE_DIR)" \
+	  -LDFLAGS "$(DPI_ORACLE)" \
+	  -o V$(BI_TOP)
+
+bilisa-dpi:
+	@if [ ! -f "$(ORACLE_DIR)/bil_bilisa.c" ]; then \
+	  echo "bilisa-dpi: SKIP - oracle sources not found at $(ORACLE_DIR) (set BILKRNL_ROOT=...)"; \
+	  echo "bilisa-dpi: NO LOCKSTEP CLAIM from this run"; \
+	else \
+	  $(MAKE) $(DPI_EXE) $(wildcard $(BI_VECDIR)/*) && \
+	  $(DPI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES); \
+	fi
+
 bilisa-vectors:
 	python3 $(ROOT)/tools/gen_bilisa_vectors.py
 
@@ -157,4 +200,4 @@ vectors-check:
 
 clean:
 	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
-	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa
+	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi

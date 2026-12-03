@@ -81,7 +81,9 @@ module bil_bilisa_fpga_top #(
       .code_digest_o(code_digest), .out_digest_o(out_digest), .artifact_digest_o(artifact_digest),
       .dbg_reg_i(5'd0), .dbg_reg_o(dbg_reg), .dbg_pc_o(dbg_pc),
       .dbg_mem_addr_i(32'd0), .dbg_mem_o(dbg_mem),
-      .dbg_out_addr_i(32'd0), .dbg_out_o(dbg_out)
+      .dbg_out_addr_i(32'd0), .dbg_out_o(dbg_out),
+      .retire_o(), .trc_wr_en_o(), .trc_wr_addr_o(), .trc_wr_data_o(), .trc_wr_be_o(),
+      .trc_out_we_o(), .trc_out_waddr_o(), .trc_out_wdata_o()
   );
 
   // Fold 3×256-bit digests + a few status words into one observe word.
