@@ -4,11 +4,12 @@
 #   make -C synth            sv2v -> Yosys synth_ice40 -> nextpnr-ice40 (HX8K, CT256)
 #                            default top = bil_softcpu_top (unconstrained pins)
 #   make -C synth bridge     same flow with TOP=bil_softcpu_req_bridge (registered bus)
-#   make -C synth bilisa     BilISA device (bil_bilisa_top); default MAX_PAGES=1 OUT_DEPTH=256
-#   make -C synth synth      stop after Yosys (JSON + stat report, no P&R)
-#   make -C synth bitstream  also run icepack (unconstrained pins: NOT board-ready)
-#   make -C synth ecp5-stat  Yosys-only synth_ecp5 sizing at a larger RAM config
-#   make -C synth report     print the resource summary of the last run
+#   make -C synth bilisa       BilISA Yosys synth_ice40 only (HX8K does not P&R-fit)
+#   make -C synth bilisa-ecp5  BilISA synth_ecp5 + nextpnr-ecp5 (default LFE5U-45F)
+#   make -C synth synth        stop after Yosys (JSON + stat report, no P&R)
+#   make -C synth bitstream    also run icepack (unconstrained pins: NOT board-ready)
+#   make -C synth ecp5-stat    Yosys-only synth_ecp5 sizing (SoftISA or BilISA via TOP=)
+#   make -C synth report       print the resource summary of the last run
 #   make -C synth clean
 #
 # Flow: Yosys' native Verilog frontend does not take the RTL's SystemVerilog
@@ -45,6 +46,13 @@ PACKAGE ?= ct256
 FREQ   ?= 12
 SEED   ?= 1
 
+# nextpnr-ecp5 (BilISA M5 fit path). Unconstrained pins; NOT board-ready.
+# LFE5U-25F is tight; default 45F leaves headroom for SHA + banked BRAM.
+ECP5_DEVICE  ?= --45k
+ECP5_PACKAGE ?= CABGA381
+ECP5_FREQ    ?= 50
+ECP5_SPEED   ?= 6
+
 SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_softisa_core.sv \
@@ -80,7 +88,9 @@ CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH)
 endif
 
-.PHONY: all synth pnr bitstream bridge bridge-synth bilisa bilisa-synth ecp5-stat report clean check-tools
+.PHONY: all synth pnr bitstream bridge bridge-synth bilisa bilisa-synth bilisa-pnr \
+	bilisa-ecp5 bilisa-ecp5-synth ecp5-synth ecp5-pnr ecp5-stat report report-ecp5 \
+	clean check-tools check-tools-ecp5
 
 all: pnr
 
@@ -97,9 +107,16 @@ bridge-synth:
 bilisa bilisa-synth:
 	$(MAKE) synth TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
-# Optional P&R attempt (expected to fail on HX8K; kept for sizing experiments).
+# Optional ice40 P&R attempt (expected to fail on HX8K; kept for sizing experiments).
 bilisa-pnr:
 	$(MAKE) pnr TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+
+# BilISA ECP5 fit path (default LFE5U-45F). Override with ECP5_DEVICE=--25k / --85k.
+bilisa-ecp5:
+	$(MAKE) ecp5-pnr TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+
+bilisa-ecp5-synth:
+	$(MAKE) ecp5-synth TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
 check-tools:
 	@missing=""; for t in sv2v yosys nextpnr-ice40; do \
@@ -108,9 +125,20 @@ check-tools:
 	  echo "ERROR: missing tools:$$missing"; \
 	  echo "  Homebrew (Linux): brew install sv2v yosys nextpnr-ice40   (icestorm comes with nextpnr-ice40)"; \
 	  echo "  Debian/Ubuntu:    sudo apt install yosys nextpnr-ice40 fpga-icestorm   (+ sv2v from https://github.com/zachjs/sv2v)"; \
+	  echo "  Or: YosysHQ oss-cad-suite (includes nextpnr-ecp5)"; \
 	  exit 127; \
 	fi
 	@echo "sv2v $$(sv2v --version) | $$(yosys -V) | $$(nextpnr-ice40 --version 2>&1 | head -n1)"
+
+check-tools-ecp5:
+	@missing=""; for t in sv2v yosys nextpnr-ecp5; do \
+	  command -v $$t >/dev/null 2>&1 || missing="$$missing $$t"; done; \
+	if [ -n "$$missing" ]; then \
+	  echo "ERROR: missing tools:$$missing"; \
+	  echo "  Install YosysHQ oss-cad-suite (nextpnr-ecp5 + yosys) or distro ecp5 packages"; \
+	  exit 127; \
+	fi
+	@echo "sv2v $$(sv2v --version) | $$(yosys -V) | $$(nextpnr-ecp5 --version 2>&1 | head -n1)"
 
 $(BUILD)/$(V_OUT): $(SV_SRCS) | check-tools
 	@mkdir -p $(BUILD)
@@ -149,27 +177,55 @@ bitstream: $(BUILD)/ice40.asc
 	icepack $< $(BUILD)/ice40.bin
 	@echo "WROTE $(BUILD)/ice40.bin (pins auto-placed: for flow validation, not for a board)"
 
-# Larger RAM config on ECP5 (Yosys only; no nextpnr-ecp5 required).
+# SoftISA larger-RAM ECP5 sizing (Yosys only). BilISA uses `bilisa-ecp5-synth` / `bilisa-ecp5`.
 ECP5_PAGES ?= 16
 ECP5_OUT   ?= 4096
-ecp5-stat: $(BUILD)/$(V_OUT)
+ecp5-stat: $(BUILD)/$(V_OUT) | check-tools-ecp5
 	yosys -q -l $(BUILD)/yosys-ecp5.log -p "\
 	  read_verilog -sv $(BUILD)/$(V_OUT); \
 	  chparam -set MAX_PAGES $(ECP5_PAGES) -set OUT_DEPTH $(ECP5_OUT) $(TOP); \
 	  synth_ecp5 -top $(TOP); \
 	  check -assert; \
 	  tee -o $(BUILD)/yosys-ecp5.rpt stat"
-	@echo "== ECP5 (MAX_PAGES=$(ECP5_PAGES) OUT_DEPTH=$(ECP5_OUT)) =="
+	@echo "== ECP5 Yosys-only TOP=$(TOP) MAX_PAGES=$(ECP5_PAGES) OUT_DEPTH=$(ECP5_OUT) =="
 	@grep -E '^ +[0-9]+ +(LUT4|TRELLIS_FF|DP16KD|CCU2C|TRELLIS_DPR16X4|L6MUX21|PFUMX)|cells$$' $(BUILD)/yosys-ecp5.rpt | tail -n 12
+
+$(BUILD)/ecp5.json: $(BUILD)/$(V_OUT) $(CFG) | check-tools-ecp5
+	yosys -q -l $(BUILD)/yosys-ecp5.log -p "\
+	  read_verilog -sv $(BUILD)/$(V_OUT); \
+	  chparam $(YS_PARAMS) $(TOP); \
+	  synth_ecp5 -top $(TOP); \
+	  check -assert; \
+	  tee -o $(BUILD)/yosys-ecp5.rpt stat; \
+	  write_json $(BUILD)/ecp5.json"
+
+ecp5-synth: $(BUILD)/ecp5.json
+	@$(MAKE) --no-print-directory report-ecp5-yosys
+
+$(BUILD)/ecp5.config: $(BUILD)/ecp5.json
+	nextpnr-ecp5 $(ECP5_DEVICE) --package $(ECP5_PACKAGE) --speed $(ECP5_SPEED) \
+	  --json $< --textcfg $(BUILD)/ecp5.config \
+	  --freq $(ECP5_FREQ) --seed $(SEED) -l $(BUILD)/pnr-ecp5.log -q
+
+ecp5-pnr: $(BUILD)/ecp5.config
+	@$(MAKE) --no-print-directory report-ecp5
 
 report-yosys:
 	@echo "== Yosys synth_ice40 TOP=$(TOP) (MAX_PAGES=$(MAX_PAGES) OUT_DEPTH=$(OUT_DEPTH)) =="
 	@grep -E '^ +[0-9]+ +SB_|cells$$' $(BUILD)/yosys-ice40.rpt | tail -n 14
 
+report-ecp5-yosys:
+	@echo "== Yosys synth_ecp5 TOP=$(TOP) $(YS_PARAMS) =="
+	@grep -E '^ +[0-9]+ +(LUT4|TRELLIS_FF|DP16KD|CCU2C)|cells$$' $(BUILD)/yosys-ecp5.rpt | tail -n 14
+
 report: report-yosys
 	@echo "== nextpnr-ice40 $(DEVICE) $(PACKAGE) --freq $(FREQ) --seed $(SEED) =="
 	@grep -E 'ICESTORM_LC:|ICESTORM_RAM:|SB_IO:|SB_GB:' $(BUILD)/pnr.log | tail -n 4
 	@grep -E 'Max frequency' $(BUILD)/pnr.log | tail -n 1
+
+report-ecp5: report-ecp5-yosys
+	@echo "== nextpnr-ecp5 $(ECP5_DEVICE) $(ECP5_PACKAGE) spd$(ECP5_SPEED) --freq $(ECP5_FREQ) =="
+	@grep -E 'TRELLIS_SLICE|LUT4|DP16KD|IOLOGIC|DCCA|Max frequency|Info: Device utilisation' $(BUILD)/pnr-ecp5.log | tail -n 20
 
 clean:
 	rm -rf $(ROOT)/synth/build $(ROOT)/synth/build-bridge $(ROOT)/synth/build-bilisa
