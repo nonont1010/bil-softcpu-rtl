@@ -6,6 +6,8 @@ bitstream, no hardware run.** SoftISA remains the product default (ADR-0003). St
 
 ```bash
 make -C sim bilisa-parity          # full vector suite (unchanged goldens)
+make -C sim bilisa-bridge-parity   # same goldens via the host CSR bridge (docs/bilisa-host-bridge.md)
+make -C synth bilisa-bridge        # Yosys synth_ice40 of bridge+top (slow; flow check only)
 make -C synth bilisa               # Yosys synth_ice40 only (HX8K does not P&R-fit)
 make -C synth bilisa-ecp5          # synth_ecp5 + nextpnr-ecp5 (default LFE5U-45F)
 make -C synth bilisa-ecp5-synth    # Yosys synth_ecp5 only
@@ -61,9 +63,11 @@ Still unconstrained pins / no board bring-up — **do not claim on-silicon succe
 
 ## LiteX host / XL array (timeboxed stubs)
 
-- **LiteX / Wishbone host:** not wired. BilISA keeps the command/stream ports of
-  `bil_bilisa_top` (begin/commit/run/zeroize + image byte stream). A LiteX wrapper would
-  register those like SoftISA’s `bil_softcpu_req_bridge`; deferred.
+- **LiteX / Wishbone host:** sim-only. `rtl/bil_bilisa_req_bridge.sv` wraps the command/stream
+  ports of `bil_bilisa_top` (begin/commit/run/zeroize + image byte stream) as a SoftISA-style
+  registered-request CSR bus; `make -C sim bilisa-bridge-parity` replays the full vector set
+  through it. CSR map + LiteX/Wishbone attach sketch: `docs/bilisa-host-bridge.md`. No LiteX SoC,
+  no Wishbone adapter RTL, no board.
 - **Weight-stationary XL array:** RTL still uses the scalar int8 tile from M4 (`tariff_id=2`).
   A small systolic array is a later physical speedup and must not change BKART2 cycles
   (ADR-0002).
@@ -74,5 +78,6 @@ Still unconstrained pins / no board bring-up — **do not claim on-silicon succe
 - [x] SoftISA `parity` / `synth` / `bridge` untouched in intent (separate tops/build dirs)
 - [x] ECP5 nextpnr fit path (`bilisa-ecp5`) — unconstrained; no board claim
 - [ ] Physical board bring-up — **not started**
-- [ ] LiteX integration — stub/doc only
+- [~] LiteX host bus — **partial / sim only**: registered-request CSR bridge + Verilator parity
+  (`bilisa-bridge-parity`); no LiteX SoC build, no Wishbone adapter, no board
 - [ ] On-silicon / constrained pins — **no claim**
