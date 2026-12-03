@@ -237,17 +237,26 @@ void set_cfg(const Vec& v) {
   top->entry_i = v.entry;
 }
 
+// Sync dbg_mem: present address for one clock, then sample.
+uint8_t rd_dbg_mem(uint32_t a) {
+  top->dbg_mem_addr_i = a;
+  tick();
+  settle();
+  return top->dbg_mem_o;
+}
+
 // Dispose and probe the zeroize manifest rows: RAM (previous extent), out buffer, regs, pc.
+// Also checks zero_verified_o (M5 dispose readback).
 void dispose_and_probe(const std::string& who, uint32_t prev_pages, uint32_t out_depth) {
   pulse(top->zeroize_i);
   bool ok = wait_state({ST_IDLE});
   CHECK(who, ok, "zeroize did not return to IDLE");
   if (!ok) return;
+  if (prev_pages > 0)
+    CHECK(who, top->zero_verified_o == 1, "zero_verified_o not set after dispose");
   uint32_t bad_mem = 0, bad_out = 0, bad_reg = 0;
   for (uint32_t a = 0; a < prev_pages * 4096; ++a) {
-    top->dbg_mem_addr_i = a;
-    settle();
-    if (top->dbg_mem_o != 0) ++bad_mem;
+    if (rd_dbg_mem(a) != 0) ++bad_mem;
   }
   for (uint32_t a = 0; a < out_depth; ++a) {
     top->dbg_out_addr_i = a;
@@ -364,11 +373,7 @@ bool run_case(const Vec& v) {
   const uint32_t pc = top->dbg_pc_o;
   for (int j = 0; j < 4; ++j) st.push_back(static_cast<uint8_t>(pc >> (8 * j)));
   Bytes mem(v.pages * 4096);
-  for (uint32_t a = 0; a < mem.size(); ++a) {
-    top->dbg_mem_addr_i = a;
-    settle();
-    mem[a] = top->dbg_mem_o;
-  }
+  for (uint32_t a = 0; a < mem.size(); ++a) mem[a] = rd_dbg_mem(a);
   const Bytes md = sha256(mem);
   st.insert(st.end(), md.begin(), md.end());
   if (!v.state_digest.empty())

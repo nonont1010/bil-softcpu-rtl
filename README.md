@@ -47,12 +47,13 @@ make -C sim vectors        # regenerate tb/vectors (needs ../bilkrnl + cargo, of
 make -C sim vectors-check  # fail if committed vectors drifted
 ```
 
-BilISA (`bilisa/2`, 3A M4 — separate device, SoftISA targets above unchanged):
+BilISA (`bilisa/2`, 3A M4+M5 — separate device, SoftISA targets above unchanged):
 
 ```bash
-make -C sim bilisa-parity        # 20 bilkrnl v2_* vectors + 256-row corpus + directed cases; digests computed in RTL
+make -C sim bilisa-parity        # v2_* + v2t2_* + corpus + directed; digests in RTL
 make -C sim bilisa-smoke         # idle probe only
 make -C sim bilisa-vectors-check # fail if tb/bilisa_vectors drifted from ../bilkrnl
+make -C synth bilisa             # Yosys synth_ice40 (HX8K P&R does not fit; see docs/bilisa-m5.md)
 ```
 
 Requires [Verilator](https://www.veripool.org/verilator/) on `PATH` (e.g. `sudo apt install verilator`). Without it the scripts exit `127` with install hints. Regenerating vectors needs a sibling `../bilkrnl` checkout (or `BILKRNL=/path`) and `cargo`; running the sim does not.

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Open-tools synthesis of the SoftISA device (phase B).
+# Open-tools synthesis of the SoftISA device (phase B) and BilISA (3A M5).
 #
 #   make -C synth            sv2v -> Yosys synth_ice40 -> nextpnr-ice40 (HX8K, CT256)
 #                            default top = bil_softcpu_top (unconstrained pins)
 #   make -C synth bridge     same flow with TOP=bil_softcpu_req_bridge (registered bus)
+#   make -C synth bilisa     BilISA device (bil_bilisa_top); default MAX_PAGES=1 OUT_DEPTH=256
 #   make -C synth synth      stop after Yosys (JSON + stat report, no P&R)
 #   make -C synth bitstream  also run icepack (unconstrained pins: NOT board-ready)
 #   make -C synth ecp5-stat  Yosys-only synth_ecp5 sizing at a larger RAM config
@@ -15,11 +16,13 @@
 # translated once with sv2v (the sources in ../rtl stay the single truth that
 # `make -C sim parity` simulates). Device size is chosen with Yosys `chparam`:
 #
-#   MAX_PAGES  linear-RAM pages = HW_CAPS.max_pages (default 2 = 8 KiB)
-#   OUT_DEPTH  bounded out buffer bytes (power of two >= 4; default 2048)
+#   MAX_PAGES  linear-RAM pages = HW_CAPS.max_pages (default 2 = 8 KiB SoftISA;
+#              BilISA synth default 1 = 4 KiB)
+#   OUT_DEPTH  bounded out buffer bytes (power of two >= 4; default 2048 SoftISA,
+#              256 BilISA)
 #
-# The same parameters are simulated by `make -C sim parity-small`. Results and
-# the rationale for the defaults: ../docs/synth-status.md
+# SoftISA: `make -C sim parity-small`. BilISA: docs/bilisa-m5.md.
+# No board / no on-silicon claim for either top.
 
 ROOT  := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL   := $(ROOT)/rtl
@@ -30,6 +33,10 @@ export PATH := $(PATH):/home/linuxbrew/.linuxbrew/bin
 TOP       ?= bil_softcpu_top
 MAX_PAGES ?= 2
 OUT_DEPTH ?= 2048
+# BilISA synth-only: shrink XL tile flops so ice40 Yosys/nextpnr complete.
+XL_M_MAX  ?= 16
+XL_N_MAX  ?= 16
+XL_K_MAX  ?= 64
 
 # nextpnr-ice40 target. 12 MHz = the HX8K-breakout oscillator; the clock is
 # only a P&R timing goal, the achieved Fmax is printed in the report.
@@ -48,15 +55,32 @@ SV_SRCS := \
 ifeq ($(TOP),bil_softcpu_req_bridge)
 SV_SRCS += $(RTL)/bil_softcpu_req_bridge.sv
 BUILD   := $(ROOT)/synth/build-bridge
+else ifeq ($(TOP),bil_bilisa_top)
+SV_SRCS := \
+	$(RTL)/bil_sha256.sv \
+	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_core.sv \
+	$(RTL)/bil_bilisa_mem.sv \
+	$(RTL)/bil_bilisa_top.sv
+BUILD   := $(ROOT)/synth/build-bilisa
+V_OUT   := bil_bilisa.v
 else
 BUILD   ?= $(ROOT)/synth/build
 endif
 
+V_OUT ?= bil_softcpu.v
+
 # MAX_PAGES / OUT_DEPTH stamp: re-synthesize when the config changes.
+ifeq ($(TOP),bil_bilisa_top)
+CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
+YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
+	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
+else
 CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH)
+endif
 
-.PHONY: all synth pnr bitstream bridge bridge-synth ecp5-stat report clean check-tools
+.PHONY: all synth pnr bitstream bridge bridge-synth bilisa bilisa-synth ecp5-stat report clean check-tools
 
 all: pnr
 
@@ -66,6 +90,16 @@ bridge:
 
 bridge-synth:
 	$(MAKE) synth TOP=bil_softcpu_req_bridge
+
+# BilISA M5 FPGA path (unconstrained pins; not board-ready; no on-silicon claim).
+# Default `bilisa` is Yosys synth_ice40 only: HX8K nextpnr does not fit (~27k LC
+# vs 7680; multiport banked RAM + SHA + tile). See docs/bilisa-m5.md.
+bilisa bilisa-synth:
+	$(MAKE) synth TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+
+# Optional P&R attempt (expected to fail on HX8K; kept for sizing experiments).
+bilisa-pnr:
+	$(MAKE) pnr TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
 check-tools:
 	@missing=""; for t in sv2v yosys nextpnr-ice40; do \
@@ -78,7 +112,7 @@ check-tools:
 	fi
 	@echo "sv2v $$(sv2v --version) | $$(yosys -V) | $$(nextpnr-ice40 --version 2>&1 | head -n1)"
 
-$(BUILD)/bil_softcpu.v: $(SV_SRCS) | check-tools
+$(BUILD)/$(V_OUT): $(SV_SRCS) | check-tools
 	@mkdir -p $(BUILD)
 	sv2v $(SV_SRCS) > $@.tmp 2> $(BUILD)/sv2v.log
 	@mv $@.tmp $@
@@ -90,10 +124,10 @@ $(CFG):
 
 # `check -assert` fails the build on Yosys-detected problems (comb loops,
 # multiple drivers, undriven used wires). Remaining warnings are memories
-# lowered to registers (SHA window/block, header file) and are expected.
-$(BUILD)/ice40.json: $(BUILD)/bil_softcpu.v $(CFG)
+# lowered to registers (SHA window/block, XL tile, out buffer) and are expected.
+$(BUILD)/ice40.json: $(BUILD)/$(V_OUT) $(CFG)
 	yosys -q -l $(BUILD)/yosys-ice40.log -p "\
-	  read_verilog -sv $(BUILD)/bil_softcpu.v; \
+	  read_verilog -sv $(BUILD)/$(V_OUT); \
 	  chparam $(YS_PARAMS) $(TOP); \
 	  synth_ice40 -dff -top $(TOP); \
 	  check -assert; \
@@ -118,9 +152,9 @@ bitstream: $(BUILD)/ice40.asc
 # Larger RAM config on ECP5 (Yosys only; no nextpnr-ecp5 required).
 ECP5_PAGES ?= 16
 ECP5_OUT   ?= 4096
-ecp5-stat: $(BUILD)/bil_softcpu.v
+ecp5-stat: $(BUILD)/$(V_OUT)
 	yosys -q -l $(BUILD)/yosys-ecp5.log -p "\
-	  read_verilog -sv $(BUILD)/bil_softcpu.v; \
+	  read_verilog -sv $(BUILD)/$(V_OUT); \
 	  chparam -set MAX_PAGES $(ECP5_PAGES) -set OUT_DEPTH $(ECP5_OUT) $(TOP); \
 	  synth_ecp5 -top $(TOP); \
 	  check -assert; \
@@ -129,7 +163,7 @@ ecp5-stat: $(BUILD)/bil_softcpu.v
 	@grep -E '^ +[0-9]+ +(LUT4|TRELLIS_FF|DP16KD|CCU2C|TRELLIS_DPR16X4|L6MUX21|PFUMX)|cells$$' $(BUILD)/yosys-ecp5.rpt | tail -n 12
 
 report-yosys:
-	@echo "== Yosys synth_ice40 (MAX_PAGES=$(MAX_PAGES) OUT_DEPTH=$(OUT_DEPTH)) =="
+	@echo "== Yosys synth_ice40 TOP=$(TOP) (MAX_PAGES=$(MAX_PAGES) OUT_DEPTH=$(OUT_DEPTH)) =="
 	@grep -E '^ +[0-9]+ +SB_|cells$$' $(BUILD)/yosys-ice40.rpt | tail -n 14
 
 report: report-yosys
@@ -138,4 +172,4 @@ report: report-yosys
 	@grep -E 'Max frequency' $(BUILD)/pnr.log | tail -n 1
 
 clean:
-	rm -rf $(ROOT)/synth/build $(ROOT)/synth/build-bridge
+	rm -rf $(ROOT)/synth/build $(ROOT)/synth/build-bridge $(ROOT)/synth/build-bilisa

@@ -123,6 +123,7 @@ BI_SRCS   := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
 	$(RTL)/bil_bilisa_core.sv \
+	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv
 
 $(BI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp | check-verilator
@@ -130,6 +131,7 @@ $(BI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp | check-verilator
 	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
 	  -Mdir $(BI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS -std=c++17 \
