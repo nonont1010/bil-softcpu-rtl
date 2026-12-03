@@ -17,12 +17,15 @@ Synthesis: `../synth` (sv2v -> Yosys -> nextpnr-ice40) with `MAX_PAGES`/`OUT_DEP
 
 License: GPL-3.0-or-later (`SPDX-License-Identifier` on each source).
 
-## BilISA (`bilisa/2`, 3A M4)
+## BilISA (`bilisa/2`, 3A M4 + M5)
 
-Separate simulation-only device; shares only `bil_sha256.sv`. See `../docs/bilisa-status.md`.
+Separate device; shares only `bil_sha256.sv`. See `../docs/bilisa-status.md` and `../docs/bilisa-m5.md`.
 
 | Module | Role |
 |--------|------|
-| `bil_bilisa_top.sv` | Lifecycle controller (begin / image stream / commit / run / dispose), RAM + out buffer, time-shared SHA-256 for `code_digest` / `out_digest` / BKART2 `artifact_digest` |
-| `bil_bilisa_core.sv` | In-order RV32I + custom-3 + ECALL/EBREAK + XL_SYS int8 tile (custom-2, tariff 2); strict `IllegalInsn` decode; XL_GFX illegal |
-| `bil_bilisa_acct.sv` | Retire-time tariff accounting (`chg_n` cycles incl. XL surcharges, out bytes, page budget / high-water) |
+| `bil_bilisa_top.sv` | Lifecycle (begin / image / commit / run / dispose), out buffer, time-shared SHA; `zero_verified_o` after dispose |
+| `bil_bilisa_mem.sv` | Banked BRAM guest RAM (4 byte banks, sync read) + dirty-page bits |
+| `bil_bilisa_core.sv` | In-order RV32I + custom-3 + XL_SYS tile; sync-mem `C_IF`/`C_LD` waits (architectural cycles unchanged) |
+| `bil_bilisa_acct.sv` | Retire-time tariff accounting + base-and-bound page budget |
+
+`make -C sim bilisa-parity` (sim-sized XL); `make -C synth bilisa` (Yosys-only; HX8K P&R does not fit).
