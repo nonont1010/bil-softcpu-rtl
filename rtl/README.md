@@ -23,5 +23,5 @@ Separate simulation-only device; shares only `bil_sha256.sv`. See `../docs/bilis
 | Module | Role |
 |--------|------|
 | `bil_bilisa_top.sv` | Lifecycle controller (begin / image stream / commit / run / dispose), RAM + out buffer, time-shared SHA-256 for `code_digest` / `out_digest` / BKART2 `artifact_digest` |
-| `bil_bilisa_core.sv` | In-order RV32I + custom-3 (`bil.weaken` / `bil.out` / `bil.out_buf`) + ECALL/EBREAK; strict `IllegalInsn` decode; XL ops illegal |
-| `bil_bilisa_acct.sv` | Retire-time tariff accounting (flat-1 cycles, out bytes, page budget / high-water) |
+| `bil_bilisa_core.sv` | In-order RV32I + custom-3 + ECALL/EBREAK + XL_SYS int8 tile (custom-2, tariff 2); strict `IllegalInsn` decode; XL_GFX illegal |
+| `bil_bilisa_acct.sv` | Retire-time tariff accounting (`chg_n` cycles incl. XL surcharges, out bytes, page budget / high-water) |

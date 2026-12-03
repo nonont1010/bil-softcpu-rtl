@@ -327,7 +327,7 @@ bool run_case(const Vec& v) {
   if (v.expect_caps >= 0)
     CHECK(n, top->caps_at_exit_o == v.expect_caps, "caps_at_exit %u != %d", top->caps_at_exit_o,
           v.expect_caps);
-  CHECK(n, top->tariff_o == 1, "tariff_o %u", top->tariff_o);
+  CHECK(n, top->tariff_o == v.tariff, "tariff_o %u != %u", top->tariff_o, v.tariff);
 
   // out bytes vs out_digest, and BKART2 framing, recomputed on the host from RTL outputs
   {
@@ -339,7 +339,8 @@ bool run_case(const Vec& v) {
     }
     const Bytes od = sha256(ob);
     CHECK(n, hex(od) == wide_hex(top->out_digest_o), "out_digest does not match SHA(out buffer)");
-    Bytes art = {'B', 'K', 'A', 'R', 'T', '2', 0, 2, 0, 0, 0, 2, 0, 1, 0,
+    Bytes art = {'B', 'K', 'A', 'R', 'T', '2', 0, 2, 0, 0, 0, 2, 0,
+                 static_cast<uint8_t>(v.tariff), static_cast<uint8_t>(v.tariff >> 8),
                  static_cast<uint8_t>(fault), static_cast<uint8_t>(fault >> 8),
                  static_cast<uint8_t>(exit_tag)};
     for (int j = 0; j < 8; ++j) art.push_back(static_cast<uint8_t>(top->cycles_o >> (8 * j)));
@@ -397,8 +398,20 @@ void init_checks() {
     CHECK(n, top->state_o == ST_ERR && top->err_o == want, "%s: state=%d err=0x%x want 0x%x", what,
           top->state_o, top->err_o, want);
   };
-  Vec t2 = v; t2.tariff = 2;
-  begin_err(t2, 0x102, "tariff 2");
+  Vec t0 = v; t0.tariff = 0;
+  begin_err(t0, 0x102, "tariff 0");
+  Vec t3 = v; t3.tariff = 3;
+  begin_err(t3, 0x102, "tariff 3");
+  // tariff 2 is accepted at begin (XL pulse); exercised by v2t2_* vectors
+  {
+    dispose_and_probe(n, g_prev_pages, kOutDepth);
+    g_prev_pages = 0;
+    Vec t2 = v; t2.tariff = 2;
+    set_cfg(t2);
+    pulse(top->begin_i);
+    wait_state({ST_LOAD, ST_ERR});
+    CHECK(n, top->state_o == ST_LOAD, "tariff 2 rejected err=0x%x", top->err_o);
+  }
   Vec p0 = v; p0.pages = 0;
   begin_err(p0, 3, "pages 0");
   Vec p300 = v; p300.pages = 300;

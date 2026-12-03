@@ -1,4 +1,4 @@
-# copied by tools/gen_bilisa_vectors.py from bilkrnl 148bd87 tests/bilisa/fixtures/corpus.txt -- do not edit
+# copied by tools/gen_bilisa_vectors.py from bilkrnl 0d51eb0 tests/bilisa/fixtures/corpus.txt -- do not edit
 # caps max_cycles max_out pages exit_tag fault_code cycles artifact_digest state_digest code_hex
 # Deterministic random RV32I + custom-3 corpus (xorshift64*, see test_bilisa_c_fixtures.rs).
 2 24 8 1 2 3 22 ed9c1bc0bea040dcbe1f06edc53384cff089f5fa66e8c8b32f5bb60232f044a3 1d0f3502ada13f19795c2a1cd1e538aaa24a0b19bb77b633e9a3ab71172f1a5b 9300400813012010930130001302507fb7f2f06c9382828437e3ecbf130323bdb753ac57938343cb3704f3581304749d7b003106231822fe232c62fe830392ff9333d202634412009372d207634414001353d201239b51fe6700500213239106b772f990232072000303020073001000

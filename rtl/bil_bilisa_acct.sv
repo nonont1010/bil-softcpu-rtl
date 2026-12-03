@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 bil-softcpu-rtl contributors
 //
-// BilISA retire-time resource accounting (bilisa/2, tariff_id = 1 "flat-1").
+// BilISA retire-time resource accounting (bilisa/2).
 // Hardware twin of bilkrnl-core `BudgetAccount` as ported in
-// softcpu/qemu/bil_bilisa.c (`charge_cycle`, `charge_out`, `note_addr`,
-// `mem_range`). The core presents one retire per cycle:
+// softcpu/qemu/bil_bilisa.c (`charge_cycle` / `charge_cycles`, `charge_out`,
+// `note_addr`, `mem_range`). The core presents one architectural retire per
+// successful decode edge:
 //
-//   * cycles     : +1 per retire, saturating; the incremented value is KEPT on
-//                  exceed (`cyc_exceed_o` = next > max_cycles).
+//   * cycles     : +chg_n_i when chg_cyc_i (saturating); the incremented value
+//                  is KEPT on exceed (`cyc_exceed_o` = next > max_cycles).
+//                  tariff_id=1 uses chg_n=1; tariff_id=2 XL surcharges use
+//                  chg_n = 1 + S on the same edge as the base charge.
 //   * out_bytes  : saturating add, rejected (account unchanged) when it would
 //                  exceed max_out.
 //   * mem pages  : `mem_ok_o` = bounds + page budget for an access of
@@ -27,8 +30,9 @@ module bil_bilisa_acct (
     input  logic [31:0] max_out_i,
     input  logic [15:0] max_pages_i,
 
-    // retire cycle charge
+    // architectural cycle charge: add chg_n_i (typically 1, or 1+S for XL)
     input  logic        chg_cyc_i,
+    input  logic [63:0] chg_n_i,
     output logic        cyc_exceed_o,
 
     // out-byte charge (n bytes)
@@ -43,6 +47,7 @@ module bil_bilisa_acct (
     output logic        mem_ok_o,
 
     output logic [63:0] cycles_o,
+    output logic [63:0] max_cycles_o,
     output logic [31:0] out_bytes_o,
     output logic [15:0] hw_o,
     output logic [31:0] mem_bytes_o
@@ -55,14 +60,16 @@ module bil_bilisa_acct (
   logic [31:0] out_bytes_q;
   logic [15:0] hw_q;
 
-  assign cycles_o    = cycles_q;
-  assign out_bytes_o = out_bytes_q;
-  assign hw_o        = hw_q;
-  assign mem_bytes_o = {4'b0, max_pages_q, 12'b0};
+  assign cycles_o     = cycles_q;
+  assign max_cycles_o = max_cycles_q;
+  assign out_bytes_o  = out_bytes_q;
+  assign hw_o         = hw_q;
+  assign mem_bytes_o  = {4'b0, max_pages_q, 12'b0};
 
-  // ---- cycle charge ----------------------------------------------------------
-  logic [63:0] cyc_next;
-  assign cyc_next     = (&cycles_q) ? cycles_q : cycles_q + 64'd1;  // saturating
+  // ---- cycle charge (saturating add of chg_n_i) --------------------------------
+  logic [63:0] cyc_sum, cyc_next;
+  assign cyc_sum      = cycles_q + chg_n_i;
+  assign cyc_next     = (cyc_sum < cycles_q) ? 64'hFFFF_FFFF_FFFF_FFFF : cyc_sum;
   assign cyc_exceed_o = cyc_next > max_cycles_q;
 
   // ---- out charge --------------------------------------------------------------

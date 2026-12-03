@@ -2,16 +2,16 @@
 // Copyright (C) 2026 bil-softcpu-rtl contributors
 //
 // BilISA `bilisa/2` core (3A M4): in-order RV32I + custom-3 Crucible control
-// (bil.weaken / bil.out / bil.out_buf) + ECALL -> EnvCall + EBREAK -> Halt.
-// Port of softcpu/qemu/bil_bilisa.c `bil_bilisa_step` (tariff_id = 1). One
-// retire per clock; `bil.out_buf` additionally spends one clock per byte
-// copied (the retire is still charged exactly 1 cycle: BKART2 `cycles` is the
-// architectural tariff, not the clock count).
+// (bil.weaken / bil.out / bil.out_buf) + ECALL -> EnvCall + EBREAK -> Halt +
+// XL_SYS int8 tile (custom-2) under tariff_id = 2.
+// Port of softcpu/qemu/bil_bilisa.c `bil_bilisa_step`. One architectural retire
+// per decode edge; `bil.out_buf` and XL ingest/store spend extra wall clocks
+// (BKART2 `cycles` is the architectural tariff, not the clock count).
 //
 // Strict decode: every undefined encoding is `IllegalInsn(word)` (fault 8).
-// XL_SYS (custom-2) and XL_GFX (custom-0) are NOT implemented: both decode as
-// IllegalInsn, which is what the C body does under tariff_id = 1 (the Rust
-// oracle's scalar custom-2 stub is out of scope; see docs/bilisa-status.md).
+// Under tariff_id = 1, custom-2 / custom-0 decode as IllegalInsn (C parity for
+// the flat-1 body). Under tariff_id = 2, custom-2 runs the int8 tile; custom-0
+// (XL_GFX) remains IllegalInsn here (not needed by v2t2_* fixtures).
 //
 // Memory is behind a combinational-read / byte-enable-write port (sim-first:
 // a plain byte array in bil_bilisa_top, not BRAM-mapped).
@@ -24,19 +24,19 @@ module bil_bilisa_core #(
     input  logic        clk,
     input  logic        rst_n,
 
-    // (re)initialise: clears x/pc/account/out_len, loads entry/caps/budget
     input  logic        init_i,
     input  logic [31:0] entry_i,
     input  logic [7:0]  caps_i,
+    input  logic [15:0] tariff_i,
     input  logic [63:0] max_cycles_i,
     input  logic [31:0] max_out_i,
     input  logic [15:0] max_pages_i,
     input  logic        run_i,
 
     output logic        done_o,
-    output logic [1:0]  exit_kind_o,     // 0 Halt, 1 BudgetExceeded, 2 Fault
-    output logic [15:0] fault_kind_o,    // BKART2 fault_kind (valid when exit_kind == 2)
-    output logic [31:0] fault_payload_o, // IllegalInsn word (not bound by BKART2)
+    output logic [1:0]  exit_kind_o,
+    output logic [15:0] fault_kind_o,
+    output logic [31:0] fault_payload_o,
     output logic [63:0] cycles_o,
     output logic [15:0] hw_o,
     output logic [7:0]  caps_o,
@@ -44,11 +44,9 @@ module bil_bilisa_core #(
     output logic [31:0] out_len_o,
     output logic [31:0] mem_bytes_o,
 
-    // debug: architectural register read
     input  logic [4:0]  dbg_reg_i,
     output logic [31:0] dbg_reg_o,
 
-    // memory: instruction fetch + data read (combinational, 4 LE bytes) + write
     output logic [31:0] if_addr_o,
     input  logic [31:0] if_data_i,
     output logic [31:0] rd_addr_o,
@@ -58,13 +56,11 @@ module bil_bilisa_core #(
     output logic [31:0] wr_data_o,
     output logic [3:0]  wr_be_o,
 
-    // out buffer write port
     output logic              out_we_o,
     output logic [OUT_AW-1:0] out_waddr_o,
     output logic [7:0]        out_wdata_o
 );
 
-  // ---- constants (bil_bilisa.h / bil_isa.h) -----------------------------------
   localparam logic [15:0] F_NONE        = 16'd0;
   localparam logic [15:0] F_PC_OOB      = 16'd2;
   localparam logic [15:0] F_MEM_OOB     = 16'd3;
@@ -76,55 +72,107 @@ module bil_bilisa_core #(
   localparam logic [7:0] CAP_COMPUTE = 8'd1;
   localparam logic [7:0] CAP_IO_OUT  = 8'd2;
 
-  localparam logic [6:0] OP_LUI    = 7'h37;
-  localparam logic [6:0] OP_AUIPC  = 7'h17;
-  localparam logic [6:0] OP_JAL    = 7'h6f;
-  localparam logic [6:0] OP_JALR   = 7'h67;
-  localparam logic [6:0] OP_BRANCH = 7'h63;
-  localparam logic [6:0] OP_LOAD   = 7'h03;
-  localparam logic [6:0] OP_STORE  = 7'h23;
-  localparam logic [6:0] OP_OP_IMM = 7'h13;
-  localparam logic [6:0] OP_OP     = 7'h33;
-  localparam logic [6:0] OP_MISC   = 7'h0f;
-  localparam logic [6:0] OP_SYSTEM = 7'h73;
+  localparam logic [6:0] OP_LUI     = 7'h37;
+  localparam logic [6:0] OP_AUIPC   = 7'h17;
+  localparam logic [6:0] OP_JAL     = 7'h6f;
+  localparam logic [6:0] OP_JALR    = 7'h67;
+  localparam logic [6:0] OP_BRANCH  = 7'h63;
+  localparam logic [6:0] OP_LOAD    = 7'h03;
+  localparam logic [6:0] OP_STORE   = 7'h23;
+  localparam logic [6:0] OP_OP_IMM  = 7'h13;
+  localparam logic [6:0] OP_OP      = 7'h33;
+  localparam logic [6:0] OP_MISC    = 7'h0f;
+  localparam logic [6:0] OP_SYSTEM  = 7'h73;
+  localparam logic [6:0] OP_CUSTOM2 = 7'h5b;
   localparam logic [6:0] OP_CUSTOM3 = 7'h7b;
 
-  typedef enum logic [1:0] {C_IDLE, C_RUN, C_COPY, C_DONE} cst_e;
+  localparam logic [6:0] XL_CFG_TILE      = 7'h41;
+  localparam logic [6:0] XL_LOAD_ROW_A    = 7'h42;
+  localparam logic [6:0] XL_LOAD_COL_B    = 7'h43;
+  localparam logic [6:0] XL_PULSE_MAC     = 7'h44;
+  localparam logic [6:0] XL_STORE_SLICE_C = 7'h46;
 
-  // ---- architectural state ----------------------------------------------------
+  localparam int XL_M_MAX   = 16;
+  localparam int XL_N_MAX   = 16;
+  localparam int XL_K_MAX   = 64;
+  localparam int XL_A_MAX   = XL_M_MAX * XL_K_MAX;
+  localparam int XL_B_MAX   = XL_N_MAX * XL_K_MAX;
+  localparam int XL_ACC_MAX = XL_M_MAX * XL_N_MAX;
+  localparam int XL_A_AW    = $clog2(XL_A_MAX);
+  localparam int XL_B_AW    = $clog2(XL_B_MAX);
+  localparam int XL_ACC_AW  = $clog2(XL_ACC_MAX);
+
+  localparam logic [31:0] XL_OPERAND_S8S8S32 = 32'd1;
+  localparam logic [63:0] XL_INGEST_BEAT = 64'd4;
+  localparam logic [63:0] XL_PE_LANES    = 64'd16;
+  localparam logic [63:0] XL_STORE_BEAT  = 64'd4;
+
+  typedef enum logic [3:0] {
+    C_IDLE, C_RUN, C_COPY, C_DONE,
+    C_XL_DESC, C_XL_INGEST, C_XL_STORE
+  } cst_e;
+
   cst_e        cst_q;
   logic [31:0] x_q [0:31];
   logic [31:0] pc_q;
   logic [7:0]  caps_q;
+  logic [15:0] tariff_q;
   logic [31:0] out_len_q;
   logic [31:0] cp_src_q, cp_rem_q;
   logic [1:0]  exit_q;
   logic [15:0] fkind_q;
   logic [31:0] fpay_q;
 
-  assign pc_o        = pc_q;
-  assign caps_o      = caps_q;
-  assign out_len_o   = out_len_q;
-  assign done_o      = (cst_q == C_DONE);
-  assign exit_kind_o = exit_q;
+  logic        t_cfg_q;
+  logic [15:0] t_m_q, t_n_q, t_k_q, t_rows_q, t_cols_q, t_kctr_q;
+  logic signed [7:0]  t_a_q   [0:XL_A_MAX-1];
+  logic signed [7:0]  t_b_q   [0:XL_B_MAX-1];
+  logic signed [31:0] t_acc_q [0:XL_ACC_MAX-1];
+
+  // xl_op: 0=cfg, 1=row, 2=col, 4=store
+  logic [2:0]  xl_op_q;
+  logic [31:0] xl_desc_q;
+  logic [1:0]  xl_di_q;
+  logic [31:0] xl_w0_q, xl_w1_q, xl_w2_q;
+  logic [31:0] xl_i_q, xl_base_q, xl_stride_q, xl_count_q;
+  logic [31:0] xl_hold_insn_q; // insn word for IllegalInsn payload after leaving C_RUN
+
+  assign pc_o         = pc_q;
+  assign caps_o       = caps_q;
+  assign out_len_o    = out_len_q;
+  assign done_o       = (cst_q == C_DONE);
+  assign exit_kind_o  = exit_q;
   assign fault_kind_o = fkind_q;
   assign fault_payload_o = fpay_q;
-  assign dbg_reg_o   = x_q[dbg_reg_i];
+  assign dbg_reg_o    = x_q[dbg_reg_i];
 
-  // ---- accounting ---------------------------------------------------------------
   logic        chg_cyc, cyc_exceed, out_chg, out_ovf, m_note, mem_ok;
+  logic [63:0] chg_n, max_cycles_w, cycles_w;
   logic [31:0] out_n, m_addr, m_len, out_bytes;
 
   bil_bilisa_acct u_acct (
       .clk(clk), .rst_n(rst_n), .init_i(init_i),
       .max_cycles_i(max_cycles_i), .max_out_i(max_out_i), .max_pages_i(max_pages_i),
-      .chg_cyc_i(chg_cyc), .cyc_exceed_o(cyc_exceed),
+      .chg_cyc_i(chg_cyc), .chg_n_i(chg_n), .cyc_exceed_o(cyc_exceed),
       .out_chg_i(out_chg), .out_n_i(out_n), .out_ovf_o(out_ovf),
       .m_addr_i(m_addr), .m_len_i(m_len), .m_note_i(m_note), .mem_ok_o(mem_ok),
-      .cycles_o(cycles_o), .out_bytes_o(out_bytes), .hw_o(hw_o), .mem_bytes_o(mem_bytes_o)
+      .cycles_o(cycles_w), .max_cycles_o(max_cycles_w),
+      .out_bytes_o(out_bytes), .hw_o(hw_o), .mem_bytes_o(mem_bytes_o)
   );
+  assign cycles_o = cycles_w;
 
-  // ---- decode -------------------------------------------------------------------
+  // Local saturating exceed check (avoids combo feedback through acct mid-block).
+  function automatic logic cyc_would_exceed(input logic [63:0] n);
+    logic [63:0] sum, next;
+    sum  = cycles_w + n;
+    next = (sum < cycles_w) ? 64'hFFFF_FFFF_FFFF_FFFF : sum;
+    return next > max_cycles_w;
+  endfunction
+
+  function automatic logic [63:0] ceil_div64(input logic [63:0] num, input logic [63:0] den);
+    return (num + den - 64'd1) / den;
+  endfunction
+
   logic [31:0] insn;
   logic [6:0]  opcode, funct7;
   logic [4:0]  rd, rs1, rs2;
@@ -133,63 +181,136 @@ module bil_bilisa_core #(
   logic [32:0] pc_end;
   logic        pc_bad;
 
-  assign insn   = if_data_i;
-  assign opcode = insn[6:0];
-  assign rd     = insn[11:7];
-  assign funct3 = insn[14:12];
-  assign rs1    = insn[19:15];
-  assign rs2    = insn[24:20];
-  assign funct7 = insn[31:25];
-  assign imm_i  = {{20{insn[31]}}, insn[31:20]};
-  assign imm_s  = {{20{insn[31]}}, insn[31:25], insn[11:7]};
-  assign imm_b  = {{19{insn[31]}}, insn[31], insn[7], insn[30:25], insn[11:8], 1'b0};
-  assign imm_j  = {{11{insn[31]}}, insn[31], insn[19:12], insn[20], insn[30:21], 1'b0};
+  assign insn    = if_data_i;
+  assign opcode  = insn[6:0];
+  assign rd      = insn[11:7];
+  assign funct3  = insn[14:12];
+  assign rs1     = insn[19:15];
+  assign rs2     = insn[24:20];
+  assign funct7  = insn[31:25];
+  assign imm_i   = {{20{insn[31]}}, insn[31:20]};
+  assign imm_s   = {{20{insn[31]}}, insn[31:25], insn[11:7]};
+  assign imm_b   = {{19{insn[31]}}, insn[31], insn[7], insn[30:25], insn[11:8], 1'b0};
+  assign imm_j   = {{11{insn[31]}}, insn[31], insn[19:12], insn[20], insn[30:21], 1'b0};
   assign next_pc = pc_q + 32'd4;
-  assign a      = x_q[rs1];
-  assign b      = x_q[rs2];
-  assign pc_end = {1'b0, pc_q} + 33'd4;
-  assign pc_bad = (pc_q[1:0] != 2'b00) || (pc_end > {1'b0, mem_bytes_o});
-
+  assign a       = x_q[rs1];
+  assign b       = x_q[rs2];
+  assign pc_end  = {1'b0, pc_q} + 33'd4;
+  assign pc_bad  = (pc_q[1:0] != 2'b00) || (pc_end > {1'b0, mem_bytes_o});
   assign if_addr_o = pc_q;
 
-  // ---- one-retire combinational resolution -----------------------------------------
-  logic        ev_exit, ev_fault, ev_ill;           // terminal events
+  logic        ev_exit, ev_fault, ev_ill;
   logic [1:0]  ev_exit_kind;
   logic [15:0] ev_fkind;
-  logic        wx_en;                               // register write (applied if retire succeeds)
-  logic [31:0] wx_val;
-  logic [31:0] nx_pc;
-  logic        go_copy;
-  logic        st_en;
-  logic [31:0] ld_addr, st_addr;
-  logic [31:0] ld_val;
-  logic [31:0] alu_v;
-  logic        taken;
-  logic        ok_retire;
+  logic        wx_en;
+  logic [31:0] wx_val, nx_pc, ld_addr, st_addr, ld_val, alu_v;
+  logic        go_copy, st_en, taken, ok_retire;
+  logic        go_xl_desc, go_xl_pulse;
+  logic [2:0]  xl_op_next;
+  logic [63:0] xl_S;
+  logic        xl_is_row;
+  logic        xl_desc_advance, xl_ingest_step, xl_store_step;
+  logic [31:0] xl_desc_addr, xl_elem_addr, xl_stage_idx;
+  logic [63:0] xl_off64, xl_addr64;
+
+  // cfg / load / store validation temps (combinational at end of desc)
+  logic [31:0] d_w0, d_w1, d_w2, d_w3, d_count;
+  logic [15:0] d_m, d_n, d_k, d_accw;
+  logic        d_cfg_ok, d_load_ok, d_store_ok;
 
   always_comb begin
     ev_exit = 1'b0; ev_fault = 1'b0; ev_ill = 1'b0;
     ev_exit_kind = 2'd0; ev_fkind = F_NONE;
     wx_en = 1'b0; wx_val = 32'h0; nx_pc = next_pc;
-    go_copy = 1'b0; st_en = 1'b0;
-    chg_cyc = 1'b0; out_chg = 1'b0; out_n = 32'h0;
+    go_copy = 1'b0; st_en = 1'b0; taken = 1'b0; ok_retire = 1'b0;
+    chg_cyc = 1'b0; chg_n = 64'd1; out_chg = 1'b0; out_n = 32'h0;
     m_note = 1'b0; m_addr = 32'h0; m_len = 32'd1;
     rd_addr_o = cp_src_q;
     ld_addr = a + imm_i;
     st_addr = a + imm_s;
-    ld_val = 32'h0; alu_v = 32'h0; taken = 1'b0;
+    ld_val = 32'h0; alu_v = 32'h0;
     wr_en_o = 1'b0; wr_addr_o = st_addr; wr_data_o = b; wr_be_o = 4'b0000;
     out_we_o = 1'b0; out_waddr_o = out_len_q[OUT_AW-1:0]; out_wdata_o = 8'h00;
-    ok_retire = 1'b0;
+    go_xl_desc = 1'b0; go_xl_pulse = 1'b0; xl_op_next = 3'd0; xl_S = 64'd0;
+    xl_is_row = 1'b0;
+    xl_desc_advance = 1'b0; xl_ingest_step = 1'b0; xl_store_step = 1'b0;
+    xl_desc_addr = xl_desc_q + {28'h0, xl_di_q, 2'b00};
+    xl_elem_addr = 32'h0; xl_stage_idx = 32'h0;
+    xl_off64 = 64'h0; xl_addr64 = 64'h0;
+    d_w0 = xl_w0_q; d_w1 = xl_w1_q; d_w2 = xl_w2_q; d_w3 = rd_data_i;
+    d_m = d_w0[15:0]; d_n = d_w0[31:16]; d_k = d_w1[15:0]; d_accw = d_w1[31:16];
+    d_count = {16'h0, t_m_q} * {16'h0, t_n_q};
+    d_cfg_ok = (d_m >= 16'd1) && (d_m <= 16'(XL_M_MAX)) &&
+               (d_n >= 16'd1) && (d_n <= 16'(XL_N_MAX)) &&
+               (d_k >= 16'd1) && (d_k <= 16'(XL_K_MAX)) &&
+               (d_accw == 16'd32) && (d_w2 == XL_OPERAND_S8S8S32) && (d_w3 == 32'd0);
+    d_load_ok  = (d_w1 == {16'h0, t_k_q}) && (d_w3 == 32'd1);
+    d_store_ok = (d_w1 == d_count) && (d_w3 == 32'd4);
 
     if (cst_q == C_COPY) begin
       rd_addr_o   = cp_src_q;
       out_we_o    = 1'b1;
       out_wdata_o = rd_data_i[7:0];
+    end else if (cst_q == C_XL_DESC) begin
+      rd_addr_o = xl_desc_addr;
+      m_addr = xl_desc_addr;
+      m_len  = 32'd4;
+      if (xl_desc_addr < xl_desc_q) begin
+        ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
+      end else begin
+        m_note = 1'b1;
+        if (!mem_ok) begin
+          ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
+        end else begin
+          xl_desc_advance = 1'b1;
+        end
+      end
+    end else if (cst_q == C_XL_INGEST) begin
+      xl_off64  = {32'h0, xl_i_q} * {32'h0, xl_stride_q};
+      xl_addr64 = {32'h0, xl_base_q} + xl_off64;
+      if (xl_off64 > 64'hFFFF_FFFF || xl_addr64 > 64'hFFFF_FFFF) begin
+        ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
+      end else begin
+        xl_elem_addr = xl_addr64[31:0];
+        rd_addr_o = xl_elem_addr;
+        m_addr = xl_elem_addr;
+        m_len  = 32'd1;
+        m_note = 1'b1;
+        if (!mem_ok) begin
+          ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
+        end else begin
+          xl_ingest_step = 1'b1;
+          xl_stage_idx = ({16'h0, (xl_op_q == 3'd1) ? t_rows_q : t_cols_q} * {16'h0, t_k_q})
+                         + xl_i_q;
+        end
+      end
+    end else if (cst_q == C_XL_STORE) begin
+      xl_off64  = {32'h0, xl_i_q} * {32'h0, xl_stride_q};
+      xl_addr64 = {32'h0, xl_base_q} + xl_off64;
+      if (xl_off64 > 64'hFFFF_FFFF || xl_addr64 > 64'hFFFF_FFFF) begin
+        ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
+      end else begin
+        xl_elem_addr = xl_addr64[31:0];
+        m_addr = xl_elem_addr;
+        m_len  = 32'd4;
+        m_note = 1'b1;
+        if (!mem_ok) begin
+          ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
+        end else begin
+          xl_store_step = 1'b1;
+          st_en = 1'b1;
+          wr_en_o = 1'b1;
+          wr_addr_o = xl_elem_addr;
+          wr_data_o = $unsigned(t_acc_q[xl_i_q[XL_ACC_AW-1:0]]);
+          wr_be_o   = 4'b1111;
+        end
+      end
     end else if (cst_q == C_RUN) begin
       chg_cyc   = 1'b1;
+      chg_n     = 64'd1;
       rd_addr_o = ld_addr;
-      if (cyc_exceed) begin
+      // Base charge first (C charge_cycle): BudgetExceeded before decode.
+      if (cyc_would_exceed(64'd1)) begin
         ev_exit = 1'b1; ev_exit_kind = 2'd1;
       end else if (caps_q < CAP_COMPUTE) begin
         ev_fault = 1'b1; ev_fkind = F_MISSING_CAP;
@@ -300,7 +421,6 @@ module bil_bilisa_core #(
             wx_en = 1'b1; wx_val = alu_v;
           end
           OP_MISC: begin
-            // FENCE -> NOP; fence.i / fence.tso / pause are illegal.
             if (funct3 != 3'd0 || insn[31:28] != 4'd0 || insn == 32'h0100_000f) ev_ill = 1'b1;
           end
           OP_SYSTEM: begin
@@ -314,18 +434,75 @@ module bil_bilisa_core #(
               ev_ill = 1'b1;
             end
           end
+          OP_CUSTOM2: begin
+            if (tariff_q != 16'd2 || funct3 != 3'd0) begin
+              ev_ill = 1'b1;
+            end else begin
+              unique case (funct7)
+                XL_CFG_TILE: begin
+                  // S=0; descriptor validated in C_XL_DESC after reads.
+                  chg_n = 64'd1;
+                  go_xl_desc = 1'b1;
+                  xl_op_next = 3'd0;
+                end
+                XL_LOAD_ROW_A, XL_LOAD_COL_B: begin
+                  xl_is_row = (funct7 == XL_LOAD_ROW_A);
+                  if (!t_cfg_q || !(xl_is_row ? (t_rows_q < t_m_q) : (t_cols_q < t_n_q))) begin
+                    ev_ill = 1'b1;
+                  end else begin
+                    xl_S = ceil_div64({48'h0, t_k_q}, XL_INGEST_BEAT);
+                    chg_n = 64'd1 + xl_S;
+                    if (cyc_would_exceed(chg_n)) begin
+                      ev_exit = 1'b1; ev_exit_kind = 2'd1;
+                    end else begin
+                      go_xl_desc = 1'b1;
+                      xl_op_next = xl_is_row ? 3'd1 : 3'd2;
+                    end
+                  end
+                end
+                XL_PULSE_MAC: begin
+                  if (!t_cfg_q || t_rows_q != t_m_q || t_cols_q != t_n_q || t_kctr_q >= t_k_q) begin
+                    ev_ill = 1'b1;
+                  end else begin
+                    xl_S = ceil_div64({32'h0, t_m_q} * {32'h0, t_n_q}, XL_PE_LANES);
+                    chg_n = 64'd1 + xl_S;
+                    if (cyc_would_exceed(chg_n)) begin
+                      ev_exit = 1'b1; ev_exit_kind = 2'd1;
+                    end else begin
+                      go_xl_pulse = 1'b1;
+                    end
+                  end
+                end
+                XL_STORE_SLICE_C: begin
+                  if (!t_cfg_q || t_kctr_q != t_k_q) begin
+                    ev_ill = 1'b1;
+                  end else begin
+                    xl_S = ceil_div64({32'h0, t_m_q} * {32'h0, t_n_q}, XL_STORE_BEAT);
+                    chg_n = 64'd1 + xl_S;
+                    if (cyc_would_exceed(chg_n)) begin
+                      ev_exit = 1'b1; ev_exit_kind = 2'd1;
+                    end else begin
+                      go_xl_desc = 1'b1;
+                      xl_op_next = 3'd4;
+                    end
+                  end
+                end
+                default: ev_ill = 1'b1;
+              endcase
+            end
+          end
           OP_CUSTOM3: begin
             if (funct3 != 3'd0 || rd != 5'd0) begin
               ev_ill = 1'b1;
             end else begin
               unique case (funct7)
-                7'd1: begin // bil.weaken: cap byte in the rs2 slot
+                7'd1: begin
                   if (rs1 != 5'd0) ev_ill = 1'b1;
                   else if ({3'b0, rs2} > CAP_IO_OUT || {3'b0, rs2} > caps_q) begin
                     ev_fault = 1'b1; ev_fkind = F_MISSING_CAP;
                   end
                 end
-                7'd2: begin // bil.out
+                7'd2: begin
                   if (rs2 != 5'd0) ev_ill = 1'b1;
                   else if (caps_q < CAP_IO_OUT) begin
                     ev_fault = 1'b1; ev_fkind = F_MISSING_CAP;
@@ -338,11 +515,10 @@ module bil_bilisa_core #(
                     end
                   end
                 end
-                7'd3: begin // bil.out_buf rs1=ptr rs2=len
+                7'd3: begin
                   if (caps_q < CAP_IO_OUT) begin
                     ev_fault = 1'b1; ev_fkind = F_MISSING_CAP;
                   end else if (b != 32'h0) begin
-                    // charge first (overflow wins over OOB), then bounds, then copy
                     out_chg = 1'b1; out_n = b;
                     m_addr = a; m_len = b;
                     if (out_ovf) begin
@@ -361,36 +537,58 @@ module bil_bilisa_core #(
               endcase
             end
           end
-          default: ev_ill = 1'b1; // custom-0/1/2 and everything else
+          default: ev_ill = 1'b1;
         endcase
       end
       ok_retire = !ev_exit && !ev_fault && !ev_ill;
-      // Squash side effects of a retire that did not complete.
       if (!ok_retire) begin
         wx_en = 1'b0; st_en = 1'b0; out_we_o = 1'b0; go_copy = 1'b0;
+        go_xl_desc = 1'b0; go_xl_pulse = 1'b0;
       end
-      // A bad bil.weaken must not change caps either: handled in the flop block.
-      wr_en_o = st_en;
+      if (cst_q == C_RUN) wr_en_o = st_en;
     end
   end
 
-  // ---- sequential --------------------------------------------------------------------
   wire retire_wcap = (cst_q == C_RUN) && ok_retire && (opcode == OP_CUSTOM3) &&
                      (funct7 == 7'd1);
+
+  // Silence unused (acct still drives cyc_exceed for API symmetry).
+  logic unused_ok;
+  assign unused_ok = &{1'b0, out_bytes, cyc_exceed};
 
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       cst_q <= C_IDLE;
-      pc_q <= '0; caps_q <= '0; out_len_q <= '0;
+      pc_q <= '0; caps_q <= '0; tariff_q <= 16'd1; out_len_q <= '0;
       cp_src_q <= '0; cp_rem_q <= '0;
       exit_q <= '0; fkind_q <= '0; fpay_q <= '0;
       for (int i = 0; i < 32; i++) x_q[i] <= 32'h0;
+      t_cfg_q <= 1'b0;
+      t_m_q <= '0; t_n_q <= '0; t_k_q <= '0;
+      t_rows_q <= '0; t_cols_q <= '0; t_kctr_q <= '0;
+      for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
+      for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
+      for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+      xl_op_q <= '0; xl_desc_q <= '0; xl_di_q <= '0;
+      xl_w0_q <= '0; xl_w1_q <= '0; xl_w2_q <= '0;
+      xl_i_q <= '0; xl_base_q <= '0; xl_stride_q <= '0; xl_count_q <= '0;
+      xl_hold_insn_q <= '0;
     end else if (init_i) begin
       cst_q <= C_IDLE;
-      pc_q <= entry_i; caps_q <= caps_i; out_len_q <= '0;
+      pc_q <= entry_i; caps_q <= caps_i; tariff_q <= tariff_i; out_len_q <= '0;
       cp_src_q <= '0; cp_rem_q <= '0;
       exit_q <= '0; fkind_q <= '0; fpay_q <= '0;
       for (int i = 0; i < 32; i++) x_q[i] <= 32'h0;
+      t_cfg_q <= 1'b0;
+      t_m_q <= '0; t_n_q <= '0; t_k_q <= '0;
+      t_rows_q <= '0; t_cols_q <= '0; t_kctr_q <= '0;
+      for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
+      for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
+      for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+      xl_op_q <= '0; xl_desc_q <= '0; xl_di_q <= '0;
+      xl_w0_q <= '0; xl_w1_q <= '0; xl_w2_q <= '0;
+      xl_i_q <= '0; xl_base_q <= '0; xl_stride_q <= '0; xl_count_q <= '0;
+      xl_hold_insn_q <= '0;
     end else begin
       unique case (cst_q)
         C_IDLE: if (run_i) cst_q <= C_RUN;
@@ -401,6 +599,28 @@ module bil_bilisa_core #(
             exit_q  <= ev_ill ? 2'd2 : (ev_fault ? 2'd2 : ev_exit_kind);
             fkind_q <= ev_ill ? F_ILLEGAL : (ev_fault ? ev_fkind : F_NONE);
             fpay_q  <= ev_ill ? insn : 32'h0;
+          end else if (go_xl_desc) begin
+            xl_op_q        <= xl_op_next;
+            xl_desc_q      <= a;
+            xl_di_q        <= 2'd0;
+            xl_i_q         <= 32'd0;
+            xl_hold_insn_q <= insn;
+            cst_q          <= C_XL_DESC;
+          end else if (go_xl_pulse) begin
+            for (int mi = 0; mi < XL_M_MAX; mi++) begin
+              if (mi < int'(t_m_q)) begin
+                for (int ni = 0; ni < XL_N_MAX; ni++) begin
+                  if (ni < int'(t_n_q)) begin
+                    t_acc_q[mi * int'(t_n_q) + ni] <=
+                        t_acc_q[mi * int'(t_n_q) + ni] +
+                        (32'(t_a_q[mi * int'(t_k_q) + int'(t_kctr_q)]) *
+                         32'(t_b_q[ni * int'(t_k_q) + int'(t_kctr_q)]));
+                  end
+                end
+              end
+            end
+            t_kctr_q <= t_kctr_q + 16'd1;
+            pc_q <= next_pc;
           end else begin
             pc_q <= nx_pc;
             if (wx_en && rd != 5'd0) x_q[rd] <= wx_val;
@@ -421,14 +641,113 @@ module bil_bilisa_core #(
           if (cp_rem_q == 32'd1) cst_q <= C_RUN;
         end
 
-        C_DONE: begin end
+        C_XL_DESC: begin
+          if (ev_fault) begin
+            cst_q   <= C_DONE;
+            exit_q  <= 2'd2;
+            fkind_q <= ev_fkind;
+            fpay_q  <= 32'h0;
+          end else if (xl_desc_advance) begin
+            if (xl_di_q == 2'd0) xl_w0_q <= rd_data_i;
+            if (xl_di_q == 2'd1) xl_w1_q <= rd_data_i;
+            if (xl_di_q == 2'd2) xl_w2_q <= rd_data_i;
+            if (xl_di_q != 2'd3) begin
+              xl_di_q <= xl_di_q + 2'd1;
+            end else begin
+              // w0..w2 latched; w3 = rd_data_i (see d_* in comb)
+              if (xl_op_q == 3'd0) begin
+                if (!d_cfg_ok) begin
+                  cst_q   <= C_DONE;
+                  exit_q  <= 2'd2;
+                  fkind_q <= F_ILLEGAL;
+                  fpay_q  <= xl_hold_insn_q;
+                end else begin
+                  t_cfg_q  <= 1'b1;
+                  t_m_q    <= d_m;
+                  t_n_q    <= d_n;
+                  t_k_q    <= d_k;
+                  t_rows_q <= '0;
+                  t_cols_q <= '0;
+                  t_kctr_q <= '0;
+                  for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
+                  for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
+                  for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+                  pc_q  <= next_pc;
+                  cst_q <= C_RUN;
+                end
+              end else if (xl_op_q == 3'd1 || xl_op_q == 3'd2) begin
+                if (!d_load_ok) begin
+                  cst_q   <= C_DONE;
+                  exit_q  <= 2'd2;
+                  fkind_q <= F_MEM_OOB;
+                  fpay_q  <= 32'h0;
+                end else begin
+                  xl_base_q   <= d_w0;
+                  xl_stride_q <= (d_w2 == 32'd0) ? 32'd1 : d_w2;
+                  xl_count_q  <= {16'h0, t_k_q};
+                  xl_i_q      <= 32'd0;
+                  cst_q       <= C_XL_INGEST;
+                end
+              end else begin // store
+                if (!d_store_ok) begin
+                  cst_q   <= C_DONE;
+                  exit_q  <= 2'd2;
+                  fkind_q <= F_MEM_OOB;
+                  fpay_q  <= 32'h0;
+                end else begin
+                  xl_base_q   <= d_w0;
+                  xl_stride_q <= (d_w2 == 32'd0) ? 32'd4 : d_w2;
+                  xl_count_q  <= d_count;
+                  xl_i_q      <= 32'd0;
+                  cst_q       <= C_XL_STORE;
+                end
+              end
+            end
+          end
+        end
+
+        C_XL_INGEST: begin
+          if (ev_fault) begin
+            cst_q   <= C_DONE;
+            exit_q  <= 2'd2;
+            fkind_q <= ev_fkind;
+            fpay_q  <= 32'h0;
+          end else if (xl_ingest_step) begin
+            if (xl_op_q == 3'd1)
+              t_a_q[xl_stage_idx[XL_A_AW-1:0]] <= $signed(rd_data_i[7:0]);
+            else
+              t_b_q[xl_stage_idx[XL_B_AW-1:0]] <= $signed(rd_data_i[7:0]);
+            if (xl_i_q + 32'd1 >= xl_count_q) begin
+              if (xl_op_q == 3'd1) t_rows_q <= t_rows_q + 16'd1;
+              else                t_cols_q <= t_cols_q + 16'd1;
+              pc_q  <= next_pc;
+              cst_q <= C_RUN;
+            end else begin
+              xl_i_q <= xl_i_q + 32'd1;
+            end
+          end
+        end
+
+        C_XL_STORE: begin
+          if (ev_fault) begin
+            cst_q   <= C_DONE;
+            exit_q  <= 2'd2;
+            fkind_q <= ev_fkind;
+            fpay_q  <= 32'h0;
+          end else if (xl_store_step) begin
+            if (xl_i_q + 32'd1 >= xl_count_q) begin
+              pc_q  <= next_pc;
+              cst_q <= C_RUN;
+            end else begin
+              xl_i_q <= xl_i_q + 32'd1;
+            end
+          end
+        end
+
+        C_DONE: ;
         default: cst_q <= C_IDLE;
       endcase
     end
   end
-
-  // `out_bytes` mirrors out_len at exit; kept visible for debug only.
-  logic unused_ok;
-  assign unused_ok = &{1'b0, out_bytes};
 
 endmodule
