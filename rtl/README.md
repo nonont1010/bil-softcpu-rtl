@@ -28,4 +28,6 @@ Separate device; shares only `bil_sha256.sv`. See `../docs/bilisa-status.md` and
 | `bil_bilisa_core.sv` | In-order RV32I + custom-3 + XL_SYS tile; sync-mem `C_IF`/`C_LD` waits (architectural cycles unchanged) |
 | `bil_bilisa_acct.sv` | Retire-time tariff accounting + base-and-bound page budget |
 
+| `bil_bilisa_req_bridge.sv` | Registered-request CSR bridge around `bil_bilisa_top` (SoftISA-bridge timing); `make -C sim bilisa-bridge-parity`, `make -C synth bilisa-bridge`; `docs/bilisa-host-bridge.md` |
+
 `make -C sim bilisa-parity` (sim-sized XL); `make -C synth bilisa` (Yosys-only; HX8K P&R does not fit).

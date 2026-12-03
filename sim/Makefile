@@ -20,6 +20,9 @@
 #                               (bil_bilisa_step); compiles $(BILKRNL_ROOT)/softcpu/qemu/{bil_bilisa,
 #                               bil_isa,sha256}.c with cc (default BILKRNL_ROOT=../bilkrnl). SKIPs
 #                               (exit 0, loud message) if the oracle sources are missing.
+#   make -C sim bilisa-bridge-smoke    CSR bridge (rtl/bil_bilisa_req_bridge.sv) smoke, no parity
+#   make -C sim bilisa-bridge-parity   same goldens driven ONLY via the registered-request CSR bus
+#                                      (BRIDGE_SUBSET=all|named|chamber7, default all)
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -47,6 +50,7 @@ CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-vectors bilisa-vectors-check bilisa-dpi
+.PHONY: bilisa-bridge-smoke bilisa-bridge-parity
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
 
@@ -186,6 +190,31 @@ bilisa-dpi:
 	  $(DPI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES); \
 	fi
 
+# BilISA registered-request CSR bridge (host bus wrap). Separate build dir; the bridge
+# instantiates bil_bilisa_top, so the direct-port TB above is untouched.
+BB_BUILD  ?= $(ROOT)/sim/build-bilisa-bridge
+BB_TOP    := bil_bilisa_req_bridge
+BB_EXE    := $(BB_BUILD)/V$(BB_TOP)
+BB_SRCS   := $(BI_SRCS) $(RTL)/bil_bilisa_req_bridge.sv
+BRIDGE_SUBSET ?= all
+
+$(BB_EXE): $(BB_SRCS) $(TB)/bilisa_bridge_main.cpp $(TB)/bilisa_vec.h | check-verilator
+	@mkdir -p $(BB_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(BB_TOP) \
+	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
+	  -Mdir $(BB_BUILD) \
+	  $(BB_SRCS) $(TB)/bilisa_bridge_main.cpp \
+	  -CFLAGS -std=c++17 \
+	  -o V$(BB_TOP)
+
+bilisa-bridge-smoke: $(BB_EXE)
+	$(BB_EXE) -v
+
+bilisa-bridge-parity: $(BB_EXE) $(wildcard $(BI_VECDIR)/*)
+	$(BB_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES) --subset $(BRIDGE_SUBSET)
+
 bilisa-vectors:
 	python3 $(ROOT)/tools/gen_bilisa_vectors.py
 
@@ -200,4 +229,5 @@ vectors-check:
 
 clean:
 	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
-	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi
+	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi \
+	  $(ROOT)/sim/build-bilisa-bridge

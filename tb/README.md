@@ -30,3 +30,7 @@ request until `req_ready`.
 
 Built with `-DBIL_LOCKSTEP` (`make -C sim bilisa-dpi`) the same file links the bilkrnl C oracle and
 checks every retire against `bil_bilisa_step`; see the "Per-retire lockstep" section there.
+`bilisa_bridge_main.cpp` replays the same goldens through `bil_bilisa_req_bridge` using only the
+registered host bus (`make -C sim bilisa-bridge-parity`; `BRIDGE_SUBSET=chamber7|named|all`;
+`bilisa-bridge-smoke` for the no-vector check). Shared host-side SHA/vector loaders live in
+`bilisa_vec.h`. See `../docs/bilisa-host-bridge.md`.

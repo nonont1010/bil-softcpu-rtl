@@ -9,6 +9,9 @@ pins without registering the host request (`docs/synth-status.md`).
 `rtl/sketch/`). Verilator: `make -C sim bridge-smoke` / `bridge-parity`. Optional synth top:
 `make -C synth bridge` (writes `synth/build-bridge/`; still unconstrained PCF — not board-ready).
 
+**BilISA:** the same protocol is implemented for `bil_bilisa_top` by
+`rtl/bil_bilisa_req_bridge.sv` (`docs/bilisa-host-bridge.md`).
+
 ## Goals
 
 1. Sample `req_*` on the cycle where the fabric asserts **accept** (wrapper-specific strobe).

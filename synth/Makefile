@@ -5,6 +5,7 @@
 #                            default top = bil_softcpu_top (unconstrained pins)
 #   make -C synth bridge     same flow with TOP=bil_softcpu_req_bridge (registered bus)
 #   make -C synth bilisa       BilISA Yosys synth_ice40 only (HX8K does not P&R-fit)
+#   make -C synth bilisa-bridge  BilISA host CSR bridge, Yosys synth_ice40 only (no P&R)
 #   make -C synth bilisa-ecp5  BilISA synth_ecp5 + nextpnr-ecp5 (default LFE5U-45F)
 #   make -C synth synth        stop after Yosys (JSON + stat report, no P&R)
 #   make -C synth bitstream    also run icepack (unconstrained pins: NOT board-ready)
@@ -73,6 +74,16 @@ SV_SRCS := \
 	$(RTL)/bil_bilisa_top.sv
 BUILD   := $(ROOT)/synth/build-bilisa
 V_OUT   := bil_bilisa.v
+else ifeq ($(TOP),bil_bilisa_req_bridge)
+SV_SRCS := \
+	$(RTL)/bil_sha256.sv \
+	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_core.sv \
+	$(RTL)/bil_bilisa_mem.sv \
+	$(RTL)/bil_bilisa_top.sv \
+	$(RTL)/bil_bilisa_req_bridge.sv
+BUILD   := $(ROOT)/synth/build-bilisa-bridge
+V_OUT   := bil_bilisa_bridge.v
 else ifeq ($(TOP),bil_bilisa_fpga_top)
 SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
@@ -94,6 +105,10 @@ ifeq ($(TOP),bil_bilisa_top)
 CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
 	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
+else ifeq ($(TOP),bil_bilisa_req_bridge)
+CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
+YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
+	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
 else ifeq ($(TOP),bil_bilisa_fpga_top)
 CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
@@ -103,7 +118,7 @@ CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH)
 endif
 
-.PHONY: all synth pnr bitstream bridge bridge-synth bilisa bilisa-synth bilisa-pnr \
+.PHONY: all synth pnr bitstream bridge bridge-synth bilisa bilisa-synth bilisa-pnr bilisa-bridge \
 	bilisa-ecp5 bilisa-ecp5-synth ecp5-synth ecp5-pnr ecp5-stat report report-ecp5 \
 	clean check-tools check-tools-ecp5
 
@@ -121,6 +136,11 @@ bridge-synth:
 # vs 7680; multiport banked RAM + SHA + tile). See docs/bilisa-m5.md.
 bilisa bilisa-synth:
 	$(MAKE) synth TOP=bil_bilisa_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+
+# BilISA host CSR bridge (rtl/bil_bilisa_req_bridge.sv): Yosys synth_ice40 only, same small
+# parameters as `bilisa`. Flow/sizing check; no P&R, no pins, no board claim.
+bilisa-bridge:
+	$(MAKE) synth TOP=bil_bilisa_req_bridge MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
 
 # Optional ice40 P&R attempt (expected to fail on HX8K; kept for sizing experiments).
 bilisa-pnr:
