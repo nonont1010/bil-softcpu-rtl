@@ -5,6 +5,7 @@ SystemVerilog SoftISA device targeting bilkrnl [`softcpu/DEVICE.md`](https://git
 | Module | Role |
 |--------|------|
 | `bil_softcpu_top.sv` | Wires MMIO controller + core + SHA; owns the linear RAM (`MAX_PAGES`, default 256 = 1 MiB, sync read, BRAM-inferable) and the bounded out buffer (`OUT_DEPTH`, 4 byte banks, sync read) |
+| `bil_softcpu_req_bridge.sv` | Phase C registered-request wrapper around `bil_softcpu_top` (`host_*` fabric ports); `make -C sim bridge-parity`, optional `make -C synth bridge` |
 | `bil_softcpu_mmio.sv` | 64 KiB MMIO map, load/run/zeroize lifecycle FSM, header capture, digest/result windows; bus stalls (`req_ready=0`) while busy |
 | `bil_softisa_core.sv` | SoftISA step FSM: charge cycle -> cap gate -> fetch -> `0xE0..=0xEF` trap -> opcodes `0x00..=0x0A` |
 | `bil_sha256.sv` | Streaming byte-wise SHA-256 (1 round/clock) for `CODE_DIGEST` / `OUT_DIGEST` |

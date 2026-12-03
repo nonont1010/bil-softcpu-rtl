@@ -20,6 +20,7 @@ See [`CONTRACTS.md`](CONTRACTS.md) for the pinned bilkrnl revision.
 rtl/     BilISA (bilisa/2, 3A M4, separate device): bil_bilisa_{core,acct,top}; SoftISA:
          bil_sha256 + bil_softisa_core (full SoftISA step FSM) + bil_softcpu_mmio
          (DEVICE.md regs + load/run/zeroize controller) + bil_softcpu_top (RAM, out buf)
+         + bil_softcpu_req_bridge (Phase C registered host bus)
 tb/      Verilator C++ harness (sim_main.cpp), tb_top.sv, vectors/*.vec (PARITY);
          bilisa_main.cpp + bilisa_vectors/ (BilISA)
 tools/   gen_vectors.py — builds tb/vectors from ../bilkrnl (read-only);
@@ -38,7 +39,9 @@ make -C sim smoke      # MAGIC/VERSION/HW_CAPS/STATUS idle only (no PARITY claim
 
 make -C sim parity-small   # same TB + vectors on the synth-sized device (MAX_PAGES=2, OUT_DEPTH=256)
 make -C sim parity-gate    # same TB + vectors on the Yosys-synthesized iCE40 netlist (~3 min; needs sv2v + yosys)
+make -C sim bridge-parity  # same TB + vectors through bil_softcpu_req_bridge (registered bus)
 make -C synth              # sv2v -> Yosys -> nextpnr-ice40 (HX8K); prints LC/BRAM/Fmax report
+make -C synth bridge       # same flow with registered-request bridge as top (still unconstrained pins)
 
 make -C sim vectors        # regenerate tb/vectors (needs ../bilkrnl + cargo, offline)
 make -C sim vectors-check  # fail if committed vectors drifted
@@ -72,7 +75,9 @@ iCE40 netlist, and `make -C synth` places and routes it on an HX8K (97 % LCs, 20
 
 Not yet claimed: the B3.4 lowered rows (`add_imm`; the other two reuse `halt`), the sealed
 negative twins (`*_fail`, no PARITY digests), any board or on-hardware run, pin-level timing.
-Phase C planning (no board required yet): [`docs/board-bringup.md`](docs/board-bringup.md),
+Phase C bus wrap (still **no board**): `rtl/bil_softcpu_req_bridge.sv`,
+`make -C sim bridge-parity`, optional `make -C synth bridge`; docs in
+[`docs/board-bringup.md`](docs/board-bringup.md),
 [`docs/bus-registered-request.md`](docs/bus-registered-request.md), `synth/pins/`. See
 [`docs/parity-status.md`](docs/parity-status.md) for what each check proves, RTL-vs-C
 deviations (out buffer depth, bus wait states), and the `VERSION` freeze condition.

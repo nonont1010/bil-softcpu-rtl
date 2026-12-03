@@ -10,10 +10,12 @@ Pin: bilkrnl `a3bfa6b` (same as `docs/parity-status.md`).
 
 ```bash
 make -C synth             # sv2v -> Yosys synth_ice40 -> nextpnr-ice40 (HX8K, CT256), prints the report
+make -C synth bridge      # same flow with bil_softcpu_req_bridge as top (build-bridge/; still unconstrained)
 make -C synth synth       # stop after Yosys (no P&R)
 make -C synth ecp5-stat   # Yosys-only sizing on ECP5 at a larger RAM config
 make -C sim parity-small  # Verilator, same RTL + vectors, synth-sized parameters
 make -C sim parity-gate   # Verilator on the Yosys-synthesized netlist + iCE40 cell models
+make -C sim bridge-parity # Verilator through the registered-request bridge
 ```
 
 Tools used: sv2v 0.0.13, Yosys 0.71, nextpnr-ice40 0.11.1 (icestorm), Verilator 5.054
@@ -110,10 +112,16 @@ LFE5U-25F (56 BRAM) with room; **nextpnr-ecp5 was not run** (not installed), so 
 | Question | State after phase B |
 |----------|---------------------|
 | Bus (AXI-Lite / Wishbone / APB) | **TBD.** The device keeps its plain word bus with `req_ready` low while busy (commit hash, run, out hash, zeroize sweep). That maps naturally to Wishbone `stall`/`ack` or AXI-Lite ready; APB needs `PREADY` (wait states) or a poll variant. |
-| Request registering | **Needed for any wrapper.** `req_rdata`/`req_ready` are combinational in `req_addr`/`req_write`/`req_valid`, and the out-buffer read address depends on `req_wdata` + the cycle's bus op. A wrapper must hold the request stable for the accepting cycle (like the Verilator TB does) or the controller must take a registered request, which adds one cycle of latency but cuts the pin-to-pin paths. |
+| Request registering | **`rtl/bil_softcpu_req_bridge.sv`** registers the host request (`make -C sim bridge-parity`; optional `make -C synth bridge`). Default `make -C synth` still uses bare `bil_softcpu_top` (combinational `req_*` at auto-placed pins). Constrained pin timing not claimed. |
 | Wait-state vs poll/IRQ | **TBD.** Long operations: `RESET_ZEROIZE` sweeps `max(image pages*4096, OUT_DEPTH)` bytes at ~3 clocks/byte (clear, then request + check; ~25k clocks for a 2-page image), `RUN` is unbounded by cycles budget. Stalling the bus that long is only acceptable on a fabric that tolerates it; otherwise add a busy bit / IRQ (changes `STATUS` observation, so a DEVICE.md change). |
 | Host fabric / board | **TBD.** Nothing board-specific yet. HX8K was picked because it is the largest iCE40 with a well-known open flow; ECP5 is the headroom option (16 pages, 4 KiB out buffer). |
 | `VERSION` freeze | Unchanged: draft `0x0001_0000`. |
+
+## Bridge synth (`make -C synth bridge`)
+
+Registered top fits HX8K at seed 1: **7617/7680 LC (99 %)**, 20 BRAM, Fmax ~42.8 MHz @ 12 MHz
+goal — still `--pcf-allow-unconstrained`, **not board-ready**. Default synth stays on bare
+`bil_softcpu_top` (97 %) so flow validation is not blocked by the tighter wrapper.
 
 ## Not done
 

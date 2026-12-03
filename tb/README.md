@@ -3,8 +3,10 @@
 Verilator C++ harness (`sim_main.cpp`) over `tb_top.sv` (the full device behind the plain MMIO word bus).
 
 ```bash
-make -C sim parity    # smoke + protocol checks + tb/vectors/*.vec (RUN and STEP)
-make -C sim smoke     # presence/idle probe only — not a PARITY claim
+make -C sim parity           # smoke + protocol checks + tb/vectors/*.vec (RUN and STEP)
+make -C sim smoke            # presence/idle probe only — not a PARITY claim
+make -C sim bridge-parity    # same harness through bil_softcpu_req_bridge (registered bus)
+make -C sim bridge-smoke     # MAGIC/VERSION/HW_CAPS idle via the bridge
 ```
 
 ## Vectors

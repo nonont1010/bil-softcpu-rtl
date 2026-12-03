@@ -2,6 +2,8 @@
 # Open-tools synthesis of the SoftISA device (phase B).
 #
 #   make -C synth            sv2v -> Yosys synth_ice40 -> nextpnr-ice40 (HX8K, CT256)
+#                            default top = bil_softcpu_top (unconstrained pins)
+#   make -C synth bridge     same flow with TOP=bil_softcpu_req_bridge (registered bus)
 #   make -C synth synth      stop after Yosys (JSON + stat report, no P&R)
 #   make -C synth bitstream  also run icepack (unconstrained pins: NOT board-ready)
 #   make -C synth ecp5-stat  Yosys-only synth_ecp5 sizing at a larger RAM config
@@ -21,12 +23,11 @@
 
 ROOT  := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL   := $(ROOT)/rtl
-BUILD ?= $(ROOT)/synth/build
 
 # Prefer Homebrew (Linux) tools when present, like sim/run-parity.sh.
 export PATH := $(PATH):/home/linuxbrew/.linuxbrew/bin
 
-TOP       := bil_softcpu_top
+TOP       ?= bil_softcpu_top
 MAX_PAGES ?= 2
 OUT_DEPTH ?= 2048
 
@@ -43,13 +44,28 @@ SV_SRCS := \
 	$(RTL)/bil_softcpu_mmio.sv \
 	$(RTL)/bil_softcpu_top.sv
 
+# When TOP is the registered bridge, include it and use a separate build dir.
+ifeq ($(TOP),bil_softcpu_req_bridge)
+SV_SRCS += $(RTL)/bil_softcpu_req_bridge.sv
+BUILD   := $(ROOT)/synth/build-bridge
+else
+BUILD   ?= $(ROOT)/synth/build
+endif
+
 # MAX_PAGES / OUT_DEPTH stamp: re-synthesize when the config changes.
-CFG := $(BUILD)/cfg-p$(MAX_PAGES)-o$(OUT_DEPTH)
+CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH)
 
-.PHONY: all synth pnr bitstream ecp5-stat report clean check-tools
+.PHONY: all synth pnr bitstream bridge bridge-synth ecp5-stat report clean check-tools
 
 all: pnr
+
+# Phase C registered-request wrapper (still unconstrained PCF by default).
+bridge:
+	$(MAKE) pnr TOP=bil_softcpu_req_bridge
+
+bridge-synth:
+	$(MAKE) synth TOP=bil_softcpu_req_bridge
 
 check-tools:
 	@missing=""; for t in sv2v yosys nextpnr-ice40; do \
@@ -122,4 +138,4 @@ report: report-yosys
 	@grep -E 'Max frequency' $(BUILD)/pnr.log | tail -n 1
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf $(ROOT)/synth/build $(ROOT)/synth/build-bridge

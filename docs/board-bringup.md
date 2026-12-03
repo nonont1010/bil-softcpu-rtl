@@ -1,8 +1,9 @@
-# Board bring-up (Phase C) — planning only
+# Board bring-up (Phase C)
 
-**Status:** scaffolding only (2026-12-02). No physical board, no constrained bitstream, no
-on-hardware run. Phase A (Verilator PARITY) and Phase B (open-tools synth) remain the exit bars
-until this checklist is satisfied on real silicon.
+**Status:** bus-wrap progress (2026-12-02). Registered-request bridge is real RTL with Verilator
+coverage and an optional synth top. **Still no physical board, no constrained bitstream, no
+on-hardware run.** Phase A (Verilator PARITY) and Phase B (open-tools synth) remain green; C
+checklist items below track honest progress only.
 
 Pin: bilkrnl `a3bfa6b` · `CONTRACTS.md` · sibling [`docs/roadmap/1d-fpga.md`](https://github.com/nonont1010/bilkrnl/blob/main/docs/roadmap/1d-fpga.md) Phase C.
 
@@ -77,22 +78,24 @@ hash, run, out digest, zeroize sweep).
 Phase C must add:
 
 1. **Address decode** — map fabric slave addresses into `req_addr` (64 KiB aperture).
-2. **Registered request** — see [`bus-registered-request.md`](bus-registered-request.md) and
-   `rtl/sketch/bil_softcpu_req_bridge_sketch.sv` (not in synthesis yet).
-3. **Reset/clock** — async reset synchronizer; `rst_n` active-low like sim.
+2. **Registered request** — **done in sim / optional synth:** see
+   [`bus-registered-request.md`](bus-registered-request.md) and
+   `rtl/bil_softcpu_req_bridge.sv` (`make -C sim bridge-parity`, `make -C synth bridge`).
+3. **Reset/clock** — async reset synchronizer still TBD; `rst_n` active-low like sim.
 
 Bus family (AXI-Lite vs Wishbone vs APB) remains **TBD** (`docs/open-decisions.md`). Wishbone
-`stall`/`ack` maps naturally to `req_ready`; AXI-Lite needs `ARVALID`/`RVALID`/`WREADY` glue;
+`stall`/`ack` maps naturally to `host_ready`; AXI-Lite needs `ARVALID`/`RVALID`/`WREADY` glue;
 APB needs multi-cycle `PREADY` for busy phases.
 
 ## Pin constraints (stub)
 
 File: [`../synth/pins/hx8k-breakout-stub.pcf`](../synth/pins/hx8k-breakout-stub.pcf)
 
-- Lists **clock** and placeholder **bus** pads for an HX8K breakout class board.
-- **Not wired** into `make -C synth` (default stays `--pcf-allow-unconstrained`).
+- Lists **clock** and placeholder **`host_*` bus** pads matching `bil_softcpu_req_bridge`.
+- **Not wired** into default `make -C synth` (stays `--pcf-allow-unconstrained` on
+  `bil_softcpu_top`). Bridge synth (`make -C synth bridge`) is also unconstrained for now.
 - To trial placement: `nextpnr-ice40 ... --pcf synth/pins/hx8k-breakout-stub.pcf` (expect failures
-  until ports are renamed to match the post-wrapper top).
+  until every top-level port is assigned).
 
 Optional LiteX integration is **not** started here; when chosen, regenerate PCF from the LiteX
 build and replace the stub.
@@ -119,14 +122,14 @@ Regression while developing the wrapper: `make -C sim parity`, `make -C sim pari
 
 | # | Item | State |
 |---|------|-------|
-| C1 | Board + bus chosen and recorded in `docs/open-decisions.md` | Open |
-| C2 | Pin constraints for **clock + reset + bus** (real PCF) | Stub only |
-| C3 | Registered request bridge in RTL, included in synth top | Sketch only |
+| C1 | Board + bus chosen and recorded in `docs/open-decisions.md` | Open (provisional HX8K; fabric TBD) |
+| C2 | Pin constraints for **clock + reset + bus** (real PCF) | Stub only (`host_*` names match bridge) |
+| C3 | Registered request bridge in RTL, included in synth top | **RTL + TB green**; optional `make -C synth bridge` (default synth still bare top) |
 | C4 | Constrained P&R meets timing at bus pins | Not started |
-| C5 | MAGIC probe at documented `mmio-base` | Not started |
-| C6 | Load → run/step → digest match → zeroize on hardware | Not started |
+| C5 | MAGIC probe at documented `mmio-base` | Sim-only (bridge + device); **not** on hardware |
+| C6 | Load → run/step → digest match → zeroize on hardware | Not started (no board) |
 | C7 | `VERSION` freeze agreed with bilkrnl (if hardware claims PARITY) | Open |
-| C8 | Sibling README / `CONTRACTS.md` updated for on-hardware scope | Planning doc only |
+| C8 | Sibling README / `CONTRACTS.md` updated for on-hardware scope | Docs updated for bridge; **no** on-hardware claim |
 
 ## Related docs
 
