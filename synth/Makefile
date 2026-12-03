@@ -50,7 +50,8 @@ SEED   ?= 1
 # LFE5U-25F is tight; default 45F leaves headroom for SHA + banked BRAM.
 ECP5_DEVICE  ?= --45k
 ECP5_PACKAGE ?= CABGA381
-ECP5_FREQ    ?= 50
+# BilISA SHA + multiport BRAM is slow in open tools; 12 MHz matches SoftISA ice40 goal.
+ECP5_FREQ    ?= 12
 ECP5_SPEED   ?= 6
 
 SV_SRCS := \
