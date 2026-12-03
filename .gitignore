@@ -12,3 +12,4 @@ sim/build-bilisa/
 sim/build-bilisa-dpi/
 sim/build-bilisa-bridge/
 synth/build-bilisa-bridge/
+sim/build-bilisa-scalar/

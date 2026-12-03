@@ -25,6 +25,7 @@ Separate device; shares only `bil_sha256.sv`. See `../docs/bilisa-status.md` and
 |--------|------|
 | `bil_bilisa_top.sv` | Lifecycle (begin / image / commit / run / dispose), out buffer, time-shared SHA; `zero_verified_o` after dispose |
 | `bil_bilisa_mem.sv` | Banked BRAM guest RAM (4 byte banks, sync read) + dirty-page bits |
+| `bil_bilisa_xl_array.sv` | XL_SYS weight-stationary 4×4 int8→i32 PE array (physical only; `XL_ARRAY=1`, tariff unchanged) |
 | `bil_bilisa_core.sv` | In-order RV32I + custom-3 + XL_SYS tile; sync-mem `C_IF`/`C_LD` waits (architectural cycles unchanged) |
 | `bil_bilisa_acct.sv` | Retire-time tariff accounting + base-and-bound page budget |
 

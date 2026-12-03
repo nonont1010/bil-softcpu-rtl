@@ -26,7 +26,13 @@ module bil_bilisa_core #(
     // these values before chparam). Sim passes -GXL_*=16/16/64 for full ISA.
     parameter int XL_M_MAX = 2,
     parameter int XL_N_MAX = 2,
-    parameter int XL_K_MAX = 8
+    parameter int XL_K_MAX = 8,
+    // XL_ARRAY=0: legacy scalar tile (all M*N MACs of a pulse in one clock; synth default).
+    // XL_ARRAY=1: weight-stationary XL_PE_R x XL_PE_C array (bil_bilisa_xl_array) sweeps the
+    //             tile in blocks; wall-clock only -- architectural cycles/state/out identical.
+    parameter int XL_ARRAY = 0,
+    parameter int XL_PE_R  = 4,
+    parameter int XL_PE_C  = 4
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -118,7 +124,7 @@ module bil_bilisa_core #(
 
   typedef enum logic [3:0] {
     C_IDLE, C_IF, C_EX, C_LD, C_COPY, C_DONE,
-    C_XL_DESC, C_XL_INGEST, C_XL_STORE
+    C_XL_DESC, C_XL_INGEST, C_XL_STORE, C_XL_PULSE
   } cst_e;
 
   cst_e        cst_q;
@@ -602,6 +608,52 @@ module bil_bilisa_core #(
   logic unused_ok;
   assign unused_ok = &{1'b0, out_bytes, cyc_exceed};
 
+  // ---- XL weight-stationary array (physical schedule of ONE architectural pulse) ----
+  // Block sweep for nb in N-blocks: load weights (1 clk), then mb in M-blocks (1 clk each).
+  // Cycles are NOT charged here: chg_n = 1 + ceil(M*N/XL_PE_LANES) was taken in C_EX.
+  logic [15:0] xp_nb_q, xp_mb_q;
+  logic        xp_ld_q;       // 1 = next clock loads stationary weights for column block nb
+  logic        xp_last_mb, xp_last_nb;
+  logic [XL_PE_C*8-1:0]               xa_w;
+  logic [XL_PE_R*8-1:0]               xa_a;
+  logic [XL_PE_R*XL_PE_C*32-1:0]      xa_psum_i, xa_psum_o;
+
+  assign xp_last_mb = ((int'(xp_mb_q) + 1) * XL_PE_R >= int'(t_m_q));
+  assign xp_last_nb = ((int'(xp_nb_q) + 1) * XL_PE_C >= int'(t_n_q));
+
+  always_comb begin
+    xa_w = '0; xa_a = '0; xa_psum_i = '0;
+    if (XL_ARRAY != 0) begin
+      for (int c = 0; c < XL_PE_C; c++) begin
+        if (int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
+          xa_w[c*8 +: 8] = t_b_q[(int'(xp_nb_q) * XL_PE_C + c) * int'(t_k_q) + int'(t_kctr_q)];
+      end
+      for (int r = 0; r < XL_PE_R; r++) begin
+        if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q))
+          xa_a[r*8 +: 8] = t_a_q[(int'(xp_mb_q) * XL_PE_R + r) * int'(t_k_q) + int'(t_kctr_q)];
+        for (int c = 0; c < XL_PE_C; c++) begin
+          if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q) &&
+              int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
+            xa_psum_i[(r*XL_PE_C + c)*32 +: 32] =
+                t_acc_q[(int'(xp_mb_q) * XL_PE_R + r) * int'(t_n_q) +
+                        int'(xp_nb_q) * XL_PE_C + c];
+        end
+      end
+    end
+  end
+
+  generate
+    if (XL_ARRAY != 0) begin : g_xl_array
+      bil_bilisa_xl_array #(.PE_R(XL_PE_R), .PE_C(XL_PE_C)) u_xl_array (
+          .clk(clk), .rst_n(rst_n),
+          .w_load_i((cst_q == C_XL_PULSE) && xp_ld_q), .w_i(xa_w),
+          .a_i(xa_a), .psum_i(xa_psum_i), .psum_o(xa_psum_o)
+      );
+    end else begin : g_no_xl_array
+      assign xa_psum_o = '0;
+    end
+  endgenerate
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       cst_q <= C_IDLE;
@@ -619,6 +671,7 @@ module bil_bilisa_core #(
       xl_w0_q <= '0; xl_w1_q <= '0; xl_w2_q <= '0;
       xl_i_q <= '0; xl_base_q <= '0; xl_stride_q <= '0; xl_count_q <= '0;
       xl_hold_insn_q <= '0;
+      xp_nb_q <= '0; xp_mb_q <= '0; xp_ld_q <= 1'b0;
       insn_q <= '0; ld_addr_q <= '0; phase_q <= 1'b0;
     end else if (init_i) begin
       cst_q <= C_IDLE;
@@ -636,6 +689,7 @@ module bil_bilisa_core #(
       xl_w0_q <= '0; xl_w1_q <= '0; xl_w2_q <= '0;
       xl_i_q <= '0; xl_base_q <= '0; xl_stride_q <= '0; xl_count_q <= '0;
       xl_hold_insn_q <= '0;
+      xp_nb_q <= '0; xp_mb_q <= '0; xp_ld_q <= 1'b0;
       insn_q <= '0; ld_addr_q <= '0; phase_q <= 1'b0;
     end else begin
       unique case (cst_q)
@@ -671,21 +725,29 @@ module bil_bilisa_core #(
             phase_q        <= 1'b0;
             cst_q          <= C_XL_DESC;
           end else if (go_xl_pulse) begin
-            for (int mi = 0; mi < XL_M_MAX; mi++) begin
-              if (mi < int'(t_m_q)) begin
-                for (int ni = 0; ni < XL_N_MAX; ni++) begin
-                  if (ni < int'(t_n_q)) begin
-                    t_acc_q[mi * int'(t_n_q) + ni] <=
-                        t_acc_q[mi * int'(t_n_q) + ni] +
-                        (32'(t_a_q[mi * int'(t_k_q) + int'(t_kctr_q)]) *
-                         32'(t_b_q[ni * int'(t_k_q) + int'(t_kctr_q)]));
+            pc_q <= next_pc;
+            if (XL_ARRAY != 0) begin
+              // Physical schedule only; t_kctr_q advances when the sweep completes.
+              xp_nb_q <= 16'd0;
+              xp_mb_q <= 16'd0;
+              xp_ld_q <= 1'b1;
+              cst_q   <= C_XL_PULSE;
+            end else begin
+              for (int mi = 0; mi < XL_M_MAX; mi++) begin
+                if (mi < int'(t_m_q)) begin
+                  for (int ni = 0; ni < XL_N_MAX; ni++) begin
+                    if (ni < int'(t_n_q)) begin
+                      t_acc_q[mi * int'(t_n_q) + ni] <=
+                          t_acc_q[mi * int'(t_n_q) + ni] +
+                          (32'(t_a_q[mi * int'(t_k_q) + int'(t_kctr_q)]) *
+                           32'(t_b_q[ni * int'(t_k_q) + int'(t_kctr_q)]));
+                    end
                   end
                 end
               end
+              t_kctr_q <= t_kctr_q + 16'd1;
+              cst_q    <= C_IF;
             end
-            t_kctr_q <= t_kctr_q + 16'd1;
-            pc_q     <= next_pc;
-            cst_q    <= C_IF;
           end else begin
             pc_q <= nx_pc;
             if (wx_en && rd != 5'd0) x_q[rd] <= wx_val;
@@ -717,6 +779,34 @@ module bil_bilisa_core #(
             cp_rem_q  <= cp_rem_q - 32'd1;
             out_len_q <= out_len_q + 32'd1;
             if (cp_rem_q == 32'd1) cst_q <= C_IF;
+          end
+        end
+
+        C_XL_PULSE: begin
+          if (xp_ld_q) begin
+            xp_ld_q <= 1'b0; // weights latch this clock (w_load_i)
+          end else begin
+            for (int r = 0; r < XL_PE_R; r++) begin
+              for (int c = 0; c < XL_PE_C; c++) begin
+                if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q) &&
+                    int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
+                  t_acc_q[(int'(xp_mb_q) * XL_PE_R + r) * int'(t_n_q) +
+                          int'(xp_nb_q) * XL_PE_C + c] <=
+                      xa_psum_o[(r*XL_PE_C + c)*32 +: 32];
+              end
+            end
+            if (!xp_last_mb) begin
+              xp_mb_q <= xp_mb_q + 16'd1;
+            end else begin
+              xp_mb_q <= 16'd0;
+              if (!xp_last_nb) begin
+                xp_nb_q <= xp_nb_q + 16'd1;
+                xp_ld_q <= 1'b1;
+              end else begin
+                t_kctr_q <= t_kctr_q + 16'd1;
+                cst_q    <= C_IF;
+              end
+            end
           end
         end
 
