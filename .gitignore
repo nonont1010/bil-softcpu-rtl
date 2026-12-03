@@ -13,3 +13,9 @@ sim/build-bilisa-dpi/
 sim/build-bilisa-bridge/
 synth/build-bilisa-bridge/
 sim/build-bilisa-scalar/
+sim/build-wb-adapter/
+sim/build-wb/
+sim/build-bilisa-wb/
+sim/build-litex/
+.venv-litex/
+__pycache__/

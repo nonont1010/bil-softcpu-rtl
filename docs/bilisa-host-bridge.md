@@ -6,7 +6,9 @@ driver / LiteX wrapper can share one request/response pattern for both devices. 
 answer to the "LiteX host: not wired" item in `docs/bilisa-m5.md`.
 
 **Claim boundary (honest):** verified in Verilator only (`make -C sim bilisa-bridge-parity`).
-**No LiteX SoC was built, no Wishbone/CSR adapter RTL exists in this repo, no pins/PCF, no board.**
+A Wishbone slave adapter (`rtl/bil_wb_slave.sv`, `rtl/bil_bilisa_wb.sv`) and a CPU-less LiteX sim SoC
+now sit in front of this bridge (`docs/litex-sim.md`, `make -C sim bilisa-wb-parity` / `litex-sim`);
+**still no LiteX SoC with a CPU, no pins/PCF, no board.**
 `bil_bilisa_top` is unchanged: BKART2 digests, tariff semantics and cycle counts are exactly the
 direct-port ones. Stock bilkrnl `verify.sh` never requires this module.
 
@@ -94,10 +96,12 @@ Shared goldens are the bilkrnl-pinned `tb/bilisa_vectors/` (unchanged). `tb/bili
 host-side SHA-256 reference and vector loaders shared with the direct-port harness
 `tb/bilisa_main.cpp`.
 
-## How LiteX would attach (sketch, **not built, not tested**)
+## How LiteX attaches
 
-Neither LiteX nor a Wishbone adapter is present here. The bridge is the synthesizable
-core; a LiteX wrapper is a thin protocol adapter around `host_*`.
+**Superseded by `docs/litex-sim.md`**: `rtl/bil_wb_slave.sv` + `rtl/bil_bilisa_wb.sv` +
+`soc/bil_litex.py` implement this (sim-proven, CPU-less SoC only; partial-lane writes return
+`wb_err`, `bus_timeout` caveat). The sketch below is the original pre-implementation note, kept
+for the CPU-SoC items that remain untested.
 
 Wishbone classic slave → bridge (SystemVerilog sketch):
 

@@ -14,7 +14,15 @@
 //             rot4, sum4, 14 vectors) + init checks. Fast CI-style cut.
 //   named     all named .vec (v2_*, v2t2_*) + init checks + directed (no corpus)
 
+#if defined(BIL_WB_TB)
+// BilISA behind the Wishbone slave adapter (tb_bilisa_wb_top -> bil_bilisa_wb). Same cases,
+// same goldens; xfer() models a classic Wishbone master (see below).
+#include "Vtb_bilisa_wb_top.h"
+using BilDut = Vtb_bilisa_wb_top;
+#else
 #include "Vbil_bilisa_req_bridge.h"
+using BilDut = Vbil_bilisa_req_bridge;
+#endif
 #include "verilated.h"
 #include "bilisa_vec.h"
 
@@ -47,13 +55,18 @@ enum : uint32_t { CTRL_BEGIN = 1, CTRL_COMMIT = 2, CTRL_RUN = 4, CTRL_ZERO = 8 }
 enum : int { ST_IDLE = 0, ST_CLEAR, ST_LOAD, ST_COMMIT, ST_LOADED, ST_RUN, ST_DIGEST, ST_DONE,
              ST_ERR };
 
-Vbil_bilisa_req_bridge* top = nullptr;
+BilDut* top = nullptr;
 int g_fail = 0, g_checks = 0;
 uint64_t g_clocks = 0, g_xfers = 0;
 bool g_verbose = false;
 uint32_t g_ram_pages = 16;
 uint32_t g_prev_pages = 0;
 const uint32_t kOutDepth = 4096;
+#if defined(BIL_WB_TB)
+const char* const kTarget = "bilisa-wb-parity", *kBanner = "BILISA WB";
+#else
+const char* const kTarget = "bilisa-bridge-parity", *kBanner = "BILISA BRIDGE";
+#endif
 
 #define CHECK(name, cond, ...)                                       \
   do {                                                               \
@@ -105,8 +118,16 @@ uint32_t xfer(bool write, uint16_t addr, uint32_t wdata, uint64_t* waits = nullp
     tick();
   }
   const uint32_t rd = top->host_rdata;
+#if defined(BIL_WB_TB)
+  // Classic Wishbone master: ack is sampled at an edge with cyc/stb still asserted; only
+  // afterwards does the master drop them. (Exercises the adapter's ack_q/done gating.)
+  tick();
+  top->host_valid = 0;
+  tick();  // bridge RESP -> IDLE
+#else
   top->host_valid = 0;
   tick();  // RESP -> IDLE
+#endif
   ++g_xfers;
   if (waits) *waits = n;
   return rd;
@@ -378,6 +399,18 @@ void bridge_checks() {
   top->host_valid = 0;
   tick();
   CHECK(n, rd32(A_TARIFF) == 7 && rd32(A_CAPS) == 0xFF, "registered request not honoured");
+#if defined(BIL_WB_TB)
+  // Wishbone: ack is a ONE-cycle pulse even if the master keeps stb asserted.
+  top->host_valid = 1; top->host_write = 0; top->host_addr = A_MAGIC;
+  top->eval();
+  while (!top->host_ready) tick();
+  CHECK(n, top->host_rdata == 0x42494C32, "WB ack rdata");
+  tick();                       // edge with stb still high: ack must have been one cycle
+  CHECK(n, !top->host_ready, "wb_ack not a single-cycle pulse");
+  top->host_valid = 0;
+  tick(); tick();
+  CHECK(n, !top->host_ready, "wb_ack stuck after stb dropped");
+#else
   // host_ready is held until valid drops
   top->host_valid = 1; top->host_write = 0; top->host_addr = A_MAGIC;
   top->eval();
@@ -387,6 +420,7 @@ void bridge_checks() {
   top->host_valid = 0;
   tick();
   CHECK(n, !top->host_ready, "host_ready stuck after valid dropped");
+#endif
 
   // LD_DATA outside LOAD: dropped, sticky flag, bus does not hang.
   wr32(A_LD_DATA, 0xAA);
@@ -428,14 +462,14 @@ int main(int argc, char** argv) {
     else if (a == "--ram-pages" && i + 1 < argc) g_ram_pages = static_cast<uint32_t>(std::atoi(argv[++i]));
     else if (a == "-v") g_verbose = true;
   }
-  top = new Vbil_bilisa_req_bridge;
+  top = new BilDut;
   reset();
 
   bridge_checks();
 
   if (vecdir.empty()) {
-    std::printf("%s (%d checks, %d failed) -- bridge smoke only; no parity claim\n",
-                g_fail ? "BILISA BRIDGE SMOKE FAILED" : "bilisa-bridge smoke: OK", g_checks, g_fail);
+    std::printf("%s %s (%d checks, %d failed) -- smoke only; no parity claim\n", kBanner,
+                g_fail ? "SMOKE FAILED" : "smoke: OK", g_checks, g_fail);
     delete top;
     return g_fail ? 1 : 0;
   }
@@ -492,15 +526,14 @@ int main(int argc, char** argv) {
   }
   dispose_and_probe("final", g_prev_pages, kOutDepth);
 
-  std::printf("bilisa-bridge-parity [%s]: %zu cases run (%zu named in dir + %zu corpus loaded), "
+  std::printf("%s [%s]: %zu cases run (%zu named in dir + %zu corpus loaded), "
               "%llu bus xfers, %llu clocks\n",
-              subset.c_str(), ran, named, corp, static_cast<unsigned long long>(g_xfers),
+              kTarget, subset.c_str(), ran, named, corp, static_cast<unsigned long long>(g_xfers),
               static_cast<unsigned long long>(g_clocks));
   for (const auto& [tier, c] : tiers)
     std::printf("  %-14s %d/%d ok\n", tier.c_str(), c.second, c.first);
-  std::printf("%s (%d checks, %d failed)\n",
-              g_fail ? "BILISA BRIDGE PARITY FAILED" : "BILISA BRIDGE PARITY OK", g_checks,
-              g_fail);
+  std::printf("%s PARITY %s (%d checks, %d failed)\n", kBanner, g_fail ? "FAILED" : "OK",
+              g_checks, g_fail);
   delete top;
   return g_fail ? 1 : 0;
 }

@@ -76,12 +76,12 @@ See [`bilisa-m5.md`](bilisa-m5.md). Summary:
 - `make -C synth bilisa` → `MAX_PAGES=1`, `OUT_DEPTH=256`, `XL_*=2/2/8`, unconstrained pins
 - SoftISA `make -C synth` / `bridge` unchanged (separate build dirs)
 - **No board, no on-silicon claim**
-- Host CSR bridge (`bil_bilisa_req_bridge`): sim-only, `docs/bilisa-host-bridge.md`; LiteX SoC / systolic XL array: not built
+- Host CSR bridge (`bil_bilisa_req_bridge`): sim-only, `docs/bilisa-host-bridge.md`; Wishbone slave + CPU-less LiteX sim SoC: sim-only, `docs/litex-sim.md`; LiteX SoC with a CPU: not built
 
 ## Not done / deviations (honest partial)
 
 * **XL_GFX** still `IllegalInsn`; `v2g_*` not ingested
 * Per-retire lockstep vs `bil_bilisa.c` exists (`bilisa-dpi`, sim only, requires `../bilkrnl` C sources); no SV `import "DPI-C"`, no XL tile-internal compare
-* **LiteX SoC / constrained pins / board run** — not started (host CSR bridge exists in sim only)
+* **LiteX SoC with a CPU / constrained pins / board run** — not started (host CSR bridge, Wishbone adapter and a CPU-less LiteX sim SoC exist in sim only)
 * Synth tile size is smaller than sim; do not expect `v2t2_tile_large` on the synth netlist
 * Dispose clear is dirty-page for RAM + full out; verify spans `mem_bytes` + `OUT_DEPTH`

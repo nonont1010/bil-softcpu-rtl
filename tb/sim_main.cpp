@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 bil-softcpu-rtl contributors
 //
-// Verilator C++ harness for the SoftISA device (tb_top) or the registered
-// request bridge (tb_bridge_top, compiled with -DBIL_BRIDGE_TB).
+// Verilator C++ harness for the SoftISA device (tb_top), the registered
+// request bridge (tb_bridge_top, -DBIL_BRIDGE_TB) or the Wishbone-wrapped device
+// (tb_wb_top, -DBIL_WB_TB).
 //
 //   Vtb_top / Vtb_bridge_top              smoke only (MAGIC/VERSION/HW_CAPS idle)
 //   ... --vectors tb/vectors             smoke + protocol checks + PARITY vectors
@@ -14,7 +15,12 @@
 // window (the kernel does this on the host side) and compares it to the
 // PARITY.md value in the vector file.
 
-#if defined(BIL_BRIDGE_TB)
+#if defined(BIL_WB_TB)
+// SoftISA behind the Wishbone slave adapter (tb_wb_top -> bil_softcpu_wb); bus() already
+// holds the request across the accepting edge, which is the classic-Wishbone hand-off.
+#include "Vtb_wb_top.h"
+using SoftDut = Vtb_wb_top;
+#elif defined(BIL_BRIDGE_TB)
 #include "Vtb_bridge_top.h"
 using SoftDut = Vtb_bridge_top;
 #else

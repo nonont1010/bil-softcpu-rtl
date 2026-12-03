@@ -66,8 +66,9 @@ Still unconstrained pins / no board bring-up — **do not claim on-silicon succe
 - **LiteX / Wishbone host:** sim-only. `rtl/bil_bilisa_req_bridge.sv` wraps the command/stream
   ports of `bil_bilisa_top` (begin/commit/run/zeroize + image byte stream) as a SoftISA-style
   registered-request CSR bus; `make -C sim bilisa-bridge-parity` replays the full vector set
-  through it. CSR map + LiteX/Wishbone attach sketch: `docs/bilisa-host-bridge.md`. No LiteX SoC,
-  no Wishbone adapter RTL, no board.
+  through it. CSR map: `docs/bilisa-host-bridge.md`. Wishbone slave adapter + CPU-less LiteX
+  sim SoC (Verilator): `docs/litex-sim.md` (`make -C sim bilisa-wb-parity BRIDGE_SUBSET=chamber7`,
+  `make -C sim litex-sim`). No LiteX SoC with a CPU, no board.
 - **Weight-stationary XL array:** sim-landed (see below); synth default stays scalar.
 
 ## XL weight-stationary PE array (`XL_ARRAY`)
@@ -116,5 +117,10 @@ harness). The sweep fails if the array's block schedule is mis-indexed.
   synth default `XL_ARRAY=0`; not yet synthesized/measured, no wall-clock speedup claim
 - [ ] Physical board bring-up — **not started**
 - [~] LiteX host bus — **partial / sim only**: registered-request CSR bridge + Verilator parity
-  (`bilisa-bridge-parity`); no LiteX SoC build, no Wishbone adapter, no board
+  (`bilisa-bridge-parity`); Wishbone slave adapter (`bil_bilisa_wb`) + Verilator parity
+  (`bilisa-wb-parity`, chamber7 subset checked); LiteX-generated CPU-less sim SoC runs the same
+  vectors (`make -C sim litex-sim`, needs `pip install litex`)
+  - [ ] LiteX SoC with a CPU (VexRiscv/…), BIOS/driver poking `MAGIC`/`RUN` — **not done**
+  - [ ] CDC / `sys_clk` vs device Fmax, bus-timeout policy for long stalls (`docs/litex-sim.md`) — **open**
+  - [ ] Synthesis / timing of the wrap, pins, board — **not done**
 - [ ] On-silicon / constrained pins — **no claim**

@@ -97,8 +97,9 @@ File: [`../synth/pins/hx8k-breakout-stub.pcf`](../synth/pins/hx8k-breakout-stub.
 - To trial placement: `nextpnr-ice40 ... --pcf synth/pins/hx8k-breakout-stub.pcf` (expect failures
   until every top-level port is assigned).
 
-Optional LiteX integration is **not** started here; when chosen, regenerate PCF from the LiteX
-build and replace the stub.
+A Wishbone slave adapter and a CPU-less LiteX *simulation* SoC exist (`docs/litex-sim.md`,
+Verilator only). A real LiteX board SoC (CPU, CDC, pins) is **not** started; when chosen,
+regenerate PCF from the LiteX build and replace the stub.
 
 ## Host software bring-up sequence (acceptance)
 
