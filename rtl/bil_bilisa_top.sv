@@ -14,9 +14,10 @@
 //   zeroize_i  dispose: clear RAM / out buffer / registers / account
 //
 // Config inputs (tariff, caps, budget, entry) are sampled on `begin_i`.
-// Only `tariff_id = 1` (flat-1) is implemented; XL_SYS (tariff 2) is rejected
-// with ERR_TARIFF. Memory is a plain byte array with combinational reads
-// (sim-first; not BRAM-mapped, not synthesized by `make -C synth`).
+// `tariff_id = 1` (flat-1) and `tariff_id = 2` (XL pulse + int8 tile) are
+// accepted; other tariffs are rejected with ERR_TARIFF. Memory is a plain byte
+// array with combinational reads (sim-first; not BRAM-mapped, not synthesized
+// by `make -C synth`).
 //
 // `err_o` codes: BKART2 fault codes (2 PC_OOB, 3 MEM_OOB) for a bad image,
 // plus RTL-only 0x100 (config exceeds MAX_PAGES/OUT_DEPTH), 0x101 (bad caps),
@@ -125,9 +126,12 @@ module bil_bilisa_top #(
   logic [OUT_AW-1:0] core_out_waddr;
   logic [7:0]        core_out_wdata;
 
+  logic [15:0] core_tariff_i;
+
   bil_bilisa_core #(.OUT_AW(OUT_AW)) u_core (
       .clk(clk), .rst_n(rst_n),
       .init_i(core_init), .entry_i(core_entry), .caps_i(core_caps_i),
+      .tariff_i(core_tariff_i),
       .max_cycles_i(core_max_cycles), .max_out_i(core_max_out), .max_pages_i(core_max_pages),
       .run_i(run_fire),
       .done_o(core_done), .exit_kind_o(core_exit), .fault_kind_o(core_fkind),
@@ -184,6 +188,7 @@ module bil_bilisa_top #(
   assign core_init       = begin_fire || zero_fire;
   assign core_entry      = zero_fire ? 32'h0 : entry_i;
   assign core_caps_i     = zero_fire ? 8'h0 : caps_i;
+  assign core_tariff_i   = zero_fire ? 16'd1 : tariff_i;
   assign core_max_cycles = zero_fire ? 64'h0 : max_cycles_i;
   assign core_max_out    = zero_fire ? 32'h0 : max_out_i;
   assign core_max_pages  = zero_fire ? 16'h0 : max_pages_i;
@@ -192,7 +197,7 @@ module bil_bilisa_top #(
   logic [15:0] begin_err;
   always_comb begin
     begin_err = 16'h0;
-    if (tariff_i != 16'd1)                                     begin_err = 16'h102;
+    if (tariff_i != 16'd1 && tariff_i != 16'd2)                begin_err = 16'h102;
     else if (max_pages_i == 16'd0 || max_pages_i > 16'd256)    begin_err = 16'd3;
     else if (32'(max_pages_i) > 32'(MAX_PAGES) || max_out_i > 32'(OUT_DEPTH))
                                                                begin_err = 16'h100;

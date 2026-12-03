@@ -12,7 +12,7 @@
 #
 # BilISA (`bilisa/2`, 3A M4) -- separate device/TB, SoftISA targets above are untouched:
 #   make -C sim bilisa-smoke    idle probe only (no parity claim)
-#   make -C sim bilisa-parity   bilkrnl v2_* vectors + 256-row random corpus, digests in RTL
+#   make -C sim bilisa-parity   bilkrnl v2_* + v2t2_* vectors + 256-row corpus, digests in RTL
 #   make -C sim bilisa-vectors / bilisa-vectors-check   regenerate / drift-check tb/bilisa_vectors
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)

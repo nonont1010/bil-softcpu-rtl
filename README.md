@@ -77,11 +77,11 @@ Phase C planning (no board required yet): [`docs/board-bringup.md`](docs/board-b
 [`docs/parity-status.md`](docs/parity-status.md) for what each check proves, RTL-vs-C
 deviations (out buffer depth, bus wait states), and the `VERSION` freeze condition.
 
-BilISA (3A M4): `make -C sim bilisa-parity` is **green in Verilator** for tariff_id = 1 — all 20
-`v2_*` goldens (seven SoftISA-port pass workloads, seven fail twins, six exit-path fixtures) plus the
-256-case random RV32I/custom-3 corpus, including BKART2 digests and the architectural end state.
-**Partial:** XL_SYS / `tariff_id = 2` is not implemented (rejected at `begin`), no DPI lockstep,
-sim-only memory model. Details: [`docs/bilisa-status.md`](docs/bilisa-status.md).
+BilISA (3A M4): `make -C sim bilisa-parity` is **green in Verilator** for tariff_id = 1 (20 `v2_*`
+goldens + 256-case corpus) **and** tariff_id = 2 (4 named `v2t2_*` int8 tile jobs), including
+BKART2 digests and the architectural end state. **Partial:** no XL_GFX (custom-0), no DPI
+lockstep, sim-only memory model (not in SoftISA synth). Details:
+[`docs/bilisa-status.md`](docs/bilisa-status.md).
 
 Stock bilkrnl `./scripts/verify.sh` does not touch this repo.
 
