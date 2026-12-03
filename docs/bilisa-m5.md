@@ -46,8 +46,18 @@ Measured (Yosys `synth_ice40 -dff`, seed flow 2026-12-02):
 **iCE40 HX8K nextpnr does not fit** (~27k LC vs 7680; `make -C synth bilisa-pnr` expected fail).
 **ECP5 P&R** is the M5 fit path: `make -C synth bilisa-ecp5` (default `--45k`) on
 `rtl/bil_bilisa_fpga_top.sv` (folds digests/debug into `observe_o` so the package is
-not IO-bound). Bare `bil_bilisa_top` is IO-heavy and fails P&R on 45F. Still
-unconstrained pins / no board bring-up — **do not claim on-silicon success.**
+not IO-bound). Bare `bil_bilisa_top` is IO-heavy and fails P&R on 45F.
+
+Measured on om1 (oss-cad-suite, 2026-12-03), LFE5U-45F CABGA381 spd6, `--freq 12`:
+
+| Resource (Yosys) | Count |
+|------------------|-------|
+| `LUT4` | ~13538 |
+| `TRELLIS_FF` | ~6298 |
+| `DP16KD` | 13 |
+| Fmax (nextpnr) | **14.29 MHz (PASS at 12.00 MHz)** |
+
+Still unconstrained pins / no board bring-up — **do not claim on-silicon success.**
 
 ## LiteX host / XL array (timeboxed stubs)
 
