@@ -41,6 +41,8 @@ make -C sim parity-small   # same TB + vectors on the synth-sized device (MAX_PA
 make -C sim parity-gate    # same TB + vectors on the Yosys-synthesized iCE40 netlist (~3 min; needs sv2v + yosys)
 make -C sim bridge-parity  # same TB + vectors through bil_softcpu_req_bridge (registered bus)
 make -C synth              # sv2v -> Yosys -> nextpnr-ice40 (HX8K); prints LC/BRAM/Fmax report
+make -C sim wb-all         # Wishbone slave wrap: adapter checks + SoftISA vectors + BilISA chamber7 (docs/litex-sim.md)
+make -C sim litex-sim      # optional: LiteX-generated CPU-less SoC in Verilator (SKIPs w/o litex; sim only, no board)
 make -C synth bridge       # same flow with registered-request bridge as top (still unconstrained pins)
 
 make -C sim vectors        # regenerate tb/vectors (needs ../bilkrnl + cargo, offline)

@@ -24,6 +24,17 @@
 #   make -C sim bilisa-bridge-smoke    CSR bridge (rtl/bil_bilisa_req_bridge.sv) smoke, no parity
 #   make -C sim bilisa-bridge-parity   same goldens driven ONLY via the registered-request CSR bus
 #                                      (BRIDGE_SUBSET=all|named|chamber7, default all)
+#
+# Wishbone / LiteX-facing wrap (docs/litex-sim.md; sim only, no board, LiteX SoC optional):
+#   make -C sim wb-adapter        Wishbone protocol checks on bil_softcpu_wb (b2b strobes, ack pulse,
+#                                 partial-lane write -> wb_err, idle gating)
+#   make -C sim wb-smoke / wb-parity
+#                                 SoftISA chamber vectors (RUN+STEP) through bil_softcpu_wb
+#   make -C sim bilisa-wb-smoke / bilisa-wb-parity
+#                                 BilISA goldens through bil_bilisa_wb (BRIDGE_SUBSET=all|named|chamber7)
+#   make -C sim wb-all            wb-adapter + wb-parity + bilisa-wb-parity BRIDGE_SUBSET=chamber7
+#   make -C sim litex-sim         LiteX-generated SoC (litex/litex_bil_sim.py) through Verilator;
+#                                 SKIPs loudly if LiteX is not importable (LITEX_PYTHON=...)
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -52,6 +63,7 @@ VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
+.PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
 
@@ -233,6 +245,123 @@ bilisa-xl-sweep: $(BI_EXE) $(wildcard $(TB)/bilisa_xl_sweep/*)
 bilisa-xl-sweep-scalar:
 	$(MAKE) bilisa-xl-sweep XL_ARRAY=0 BI_BUILD=$(ROOT)/sim/build-bilisa-scalar
 
+# ---- Wishbone / LiteX-facing wrap -------------------------------------------------------
+# rtl/bil_wb_slave.sv (Wishbone classic slave -> host_*) in front of the existing registered-
+# request bridges. Separate build dirs; the targets above are untouched. See docs/litex-sim.md.
+WB_SLAVE  := $(RTL)/bil_wb_slave.sv
+
+# Adapter protocol checks (bil_softcpu_wb with its default small params).
+WA_BUILD  ?= $(ROOT)/sim/build-wb-adapter
+WA_TOP    := bil_softcpu_wb
+WA_EXE    := $(WA_BUILD)/V$(WA_TOP)
+WA_SRCS   := $(DUT_SRCS) $(RTL)/bil_softcpu_req_bridge.sv $(WB_SLAVE) $(RTL)/bil_softcpu_wb.sv
+
+$(WA_EXE): $(WA_SRCS) $(TB)/wb_adapter_main.cpp | check-verilator
+	@mkdir -p $(WA_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(WA_TOP) \
+	  -Mdir $(WA_BUILD) \
+	  $(WA_SRCS) $(TB)/wb_adapter_main.cpp \
+	  -CFLAGS -std=c++17 \
+	  -o V$(WA_TOP)
+
+wb-adapter: $(WA_EXE)
+	$(WA_EXE)
+
+# SoftISA vectors through Wishbone: same sim_main.cpp, tb_wb_top shim.
+WB_BUILD  ?= $(ROOT)/sim/build-wb
+WB_TOP    := tb_wb_top
+WB_EXE    := $(WB_BUILD)/V$(WB_TOP)
+WB_SRCS   := $(DUT_SRCS) $(RTL)/bil_softcpu_req_bridge.sv $(WB_SLAVE) $(RTL)/bil_softcpu_wb.sv \
+	$(TB)/tb_wb_top.sv
+
+$(WB_EXE): $(WB_SRCS) $(CPP_SRCS) | check-verilator
+	@mkdir -p $(WB_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(WB_TOP) \
+	  -GMAX_PAGES=$(MAX_PAGES) -GOUT_DEPTH=$(OUT_DEPTH) \
+	  -Mdir $(WB_BUILD) \
+	  $(WB_SRCS) $(CPP_SRCS) \
+	  -CFLAGS "-std=c++17 -DBIL_WB_TB" \
+	  -o V$(WB_TOP)
+
+wb-smoke: $(WB_EXE)
+	$(WB_EXE) --max-pages $(MAX_PAGES)
+
+wb-parity: $(WB_EXE) $(VECS)
+	$(WB_EXE) --vectors $(VECDIR) --max-pages $(MAX_PAGES)
+
+# BilISA goldens through Wishbone: same bilisa_bridge_main.cpp (-DBIL_WB_TB), tb_bilisa_wb_top shim.
+BW_BUILD  ?= $(ROOT)/sim/build-bilisa-wb
+BW_TOP    := tb_bilisa_wb_top
+BW_EXE    := $(BW_BUILD)/V$(BW_TOP)
+BW_SRCS   := $(BI_SRCS) $(RTL)/bil_bilisa_req_bridge.sv $(WB_SLAVE) $(RTL)/bil_bilisa_wb.sv \
+	$(TB)/tb_bilisa_wb_top.sv
+
+$(BW_EXE): $(BW_SRCS) $(TB)/bilisa_bridge_main.cpp $(TB)/bilisa_vec.h | check-verilator
+	@mkdir -p $(BW_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
+	  --top-module $(BW_TOP) \
+	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
+	  -Mdir $(BW_BUILD) \
+	  $(BW_SRCS) $(TB)/bilisa_bridge_main.cpp \
+	  -CFLAGS "-std=c++17 -DBIL_WB_TB" \
+	  -o V$(BW_TOP)
+
+bilisa-wb-smoke: $(BW_EXE)
+	$(BW_EXE) -v
+
+bilisa-wb-parity: $(BW_EXE) $(wildcard $(BI_VECDIR)/*)
+	$(BW_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES) --subset $(BRIDGE_SUBSET)
+
+wb-all: wb-adapter wb-parity
+	$(MAKE) bilisa-wb-parity BRIDGE_SUBSET=chamber7
+
+# ---- LiteX-generated SoC through Verilator (optional; needs `pip install litex`) ----------
+# soc/litex_bil_sim.py emits a CPU-less LiteX SoC (external Wishbone master -> interconnect ->
+# bil_soft @0x8000_0000, bil_bilisa @0x8001_0000). The SAME harnesses as wb-parity /
+# bilisa-wb-parity run against it via tb/litex/tb_*_wb_top.sv shims (same module names).
+# LITEX_PYTHON defaults to ./.venv-litex/bin/python if present, else python3.
+LITEX_PYTHON ?= $(firstword $(wildcard $(ROOT)/.venv-litex/bin/python) python3)
+LX_BUILD     ?= $(ROOT)/sim/build-litex
+LX_GEN       := $(LX_BUILD)/gen
+LX_RTL       := $(foreach f,bil_sha256 bil_softisa_core bil_softcpu_mmio bil_softcpu_top \
+	bil_softcpu_req_bridge bil_wb_slave bil_softcpu_wb bil_bilisa_acct bil_bilisa_xl_array \
+	bil_bilisa_core bil_bilisa_mem bil_bilisa_top bil_bilisa_req_bridge bil_bilisa_wb,$(RTL)/$(f).sv)
+LX_GENV      := $(LX_GEN)/litex_bil_soc.v
+LX_VFLAGS    := --cc --exe --build -Wall -Wno-fatal -Wno-COMBDLY -CFLAGS -std=c++17
+
+$(LX_GENV): $(ROOT)/soc/litex_bil_sim.py $(ROOT)/soc/bil_litex.py
+	$(LITEX_PYTHON) $(ROOT)/soc/litex_bil_sim.py --build-dir $(LX_GEN)
+
+litex-sim:
+	@if ! $(LITEX_PYTHON) -c 'import litex, migen' >/dev/null 2>&1; then \
+	  echo "litex-sim: SKIP - litex/migen not importable by '$(LITEX_PYTHON)'"; \
+	  echo "litex-sim: install with: python3 -m venv .venv-litex && .venv-litex/bin/pip install litex"; \
+	  echo "litex-sim: NO LITEX CLAIM from this run"; \
+	else \
+	  set -e; \
+	  command -v $(VERILATOR) >/dev/null || { echo "litex-sim: verilator missing"; exit 127; }; \
+	  $(MAKE) $(LX_GENV); \
+	  mkdir -p $(LX_BUILD)/soc $(LX_BUILD)/soft $(LX_BUILD)/bilisa; \
+	  echo "== litex SoC memory map / interconnect smoke"; \
+	  $(VERILATOR) $(LX_VFLAGS) --top-module litex_bil_soc -Mdir $(LX_BUILD)/soc \
+	    $(LX_GENV) $(LX_RTL) $(TB)/litex_soc_main.cpp -o Vlitex_bil_soc; \
+	  cd $(LX_GEN) && $(LX_BUILD)/soc/Vlitex_bil_soc; \
+	  echo "== SoftISA vectors through LiteX SoC"; \
+	  $(VERILATOR) $(LX_VFLAGS) --top-module tb_wb_top -Mdir $(LX_BUILD)/soft \
+	    $(TB)/litex/tb_wb_top.sv $(LX_GENV) $(LX_RTL) $(CPP_SRCS) \
+	    -CFLAGS -DBIL_WB_TB -o Vtb_wb_top; \
+	  cd $(LX_GEN) && $(LX_BUILD)/soft/Vtb_wb_top --vectors $(VECDIR); \
+	  echo "== BilISA ($(BRIDGE_SUBSET)) through LiteX SoC"; \
+	  $(VERILATOR) $(LX_VFLAGS) --top-module tb_bilisa_wb_top -Mdir $(LX_BUILD)/bilisa \
+	    $(TB)/litex/tb_bilisa_wb_top.sv $(LX_GENV) $(LX_RTL) $(TB)/bilisa_bridge_main.cpp \
+	    -CFLAGS -DBIL_WB_TB -o Vtb_bilisa_wb_top; \
+	  cd $(LX_GEN) && $(LX_BUILD)/bilisa/Vtb_bilisa_wb_top --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES) \
+	    --subset $(BRIDGE_SUBSET); \
+	fi
+
 bilisa-vectors:
 	python3 $(ROOT)/tools/gen_bilisa_vectors.py
 
@@ -249,4 +378,5 @@ clean:
 	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
 	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi \
 	  $(ROOT)/sim/build-bilisa-bridge \
-	  $(ROOT)/sim/build-bilisa-scalar
+	  $(ROOT)/sim/build-bilisa-scalar $(ROOT)/sim/build-wb-adapter $(ROOT)/sim/build-wb \
+	  $(ROOT)/sim/build-bilisa-wb $(ROOT)/sim/build-litex

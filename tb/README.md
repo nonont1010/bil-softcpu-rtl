@@ -34,3 +34,9 @@ checks every retire against `bil_bilisa_step`; see the "Per-retire lockstep" sec
 registered host bus (`make -C sim bilisa-bridge-parity`; `BRIDGE_SUBSET=chamber7|named|all`;
 `bilisa-bridge-smoke` for the no-vector check). Shared host-side SHA/vector loaders live in
 `bilisa_vec.h`. See `../docs/bilisa-host-bridge.md`.
+
+Wishbone / LiteX wrap (`docs/litex-sim.md`): `sim_main.cpp -DBIL_WB_TB` (`make -C sim wb-parity`) and
+`bilisa_bridge_main.cpp -DBIL_WB_TB` (`make -C sim bilisa-wb-parity`) drive the devices through
+`bil_wb_slave` via `tb_wb_top.sv` / `tb_bilisa_wb_top.sv`; `wb_adapter_main.cpp` checks the Wishbone
+protocol directly (`make -C sim wb-adapter`); `litex_soc_main.cpp` + `tb/litex/` shims run the same
+harnesses against the LiteX-generated SoC (`make -C sim litex-sim`).

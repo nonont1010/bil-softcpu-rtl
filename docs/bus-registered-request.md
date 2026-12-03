@@ -83,3 +83,9 @@ Long `req_ready` low intervals (`RUN`, `RESET_ZEROIZE`) may require **poll-only*
 
 No RTL change in the device core is required for this bridge revision — only the wrapper
 and optional synthesis top module name change.
+
+## Wishbone adapter (sim)
+
+`rtl/bil_wb_slave.sv` maps Wishbone classic onto this bridge for both devices (`bil_softcpu_wb`,
+`bil_bilisa_wb`): `make -C sim wb-parity` (SoftISA vectors) and `make -C sim wb-adapter`.
+Details, partial-lane `wb_err` rule and the LiteX bus-timeout caveat: `docs/litex-sim.md`.

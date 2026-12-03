@@ -6,6 +6,7 @@ SystemVerilog SoftISA device targeting bilkrnl [`softcpu/DEVICE.md`](https://git
 |--------|------|
 | `bil_softcpu_top.sv` | Wires MMIO controller + core + SHA; owns the linear RAM (`MAX_PAGES`, default 256 = 1 MiB, sync read, BRAM-inferable) and the bounded out buffer (`OUT_DEPTH`, 4 byte banks, sync read) |
 | `bil_softcpu_req_bridge.sv` | Phase C registered-request wrapper around `bil_softcpu_top` (`host_*` fabric ports); `make -C sim bridge-parity`, optional `make -C synth bridge` |
+| `bil_wb_slave.sv` / `bil_softcpu_wb.sv` | Wishbone classic slave adapter and the SoftISA wrapper LiteX instantiates; `make -C sim wb-adapter wb-parity`; `docs/litex-sim.md` |
 | `bil_softcpu_mmio.sv` | 64 KiB MMIO map, load/run/zeroize lifecycle FSM, header capture, digest/result windows; bus stalls (`req_ready=0`) while busy |
 | `bil_softisa_core.sv` | SoftISA step FSM: charge cycle -> cap gate -> fetch -> `0xE0..=0xEF` trap -> opcodes `0x00..=0x0A` |
 | `bil_sha256.sv` | Streaming byte-wise SHA-256 (1 round/clock) for `CODE_DIGEST` / `OUT_DIGEST` |
@@ -30,5 +31,7 @@ Separate device; shares only `bil_sha256.sv`. See `../docs/bilisa-status.md` and
 | `bil_bilisa_acct.sv` | Retire-time tariff accounting + base-and-bound page budget |
 
 | `bil_bilisa_req_bridge.sv` | Registered-request CSR bridge around `bil_bilisa_top` (SoftISA-bridge timing); `make -C sim bilisa-bridge-parity`, `make -C synth bilisa-bridge`; `docs/bilisa-host-bridge.md` |
+
+| `bil_bilisa_wb.sv` | Wishbone slave wrapper (`bil_wb_slave` + `bil_bilisa_req_bridge`); `make -C sim bilisa-wb-parity`; `docs/litex-sim.md` |
 
 `make -C sim bilisa-parity` (sim-sized XL); `make -C synth bilisa` (Yosys-only; HX8K P&R does not fit).
