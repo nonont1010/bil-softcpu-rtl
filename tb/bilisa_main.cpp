@@ -13,6 +13,13 @@
 //   * architectural end-state digest (x0..x31, pc, SHA(mem)) read via debug ports
 //     and hashed here (bilkrnl `bil_bilisa_state_digest`)
 // plus a handful of init-validation checks (bad tariff / pages / entry / caps).
+//
+// Built with -DBIL_LOCKSTEP (`make -C sim bilisa-dpi`) the same run additionally links the real
+// bilkrnl C oracle (softcpu/qemu/bil_bilisa.c) and, for EVERY architectural retire, calls
+// bil_bilisa_step() and compares RTL vs C: pc, cycles, x0..x31, out_len, caps, mem high-water,
+// guest-RAM / out-buffer bytes written by the retire, and (terminal retire) exit / fault kind /
+// fault payload. At end of case the C state digest is compared to the RTL-derived one. This is a
+// direct C-linkage lockstep (no SystemVerilog `import "DPI-C"`).
 
 #include "Vbil_bilisa_top.h"
 #include "verilated.h"
@@ -28,6 +35,12 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+#ifdef BIL_LOCKSTEP
+extern "C" {
+#include "bil_bilisa.h"
+}
+#endif
 
 namespace {
 
@@ -292,6 +305,149 @@ void stream_image(const Bytes& code) {
 uint32_t g_prev_pages = 0;
 const uint32_t kOutDepth = 4096;
 
+
+#ifdef BIL_LOCKSTEP
+// ---- per-retire lockstep vs bil_bilisa_step (C oracle) ---------------------------------------
+BilIsaVm g_cvm;
+bool g_cvm_live = false;
+bool g_lock_diverged = false;  // first divergence seen in this case; end-of-case C compares are moot
+uint64_t g_retires = 0, g_lock_cases = 0;
+std::map<uint32_t, uint64_t> g_retires_by_tariff;
+const int kMaxLockMsgs = 20;  // cap first-divergence spam
+int g_lock_msgs = 0;
+
+void cvm_release() {
+  if (g_cvm_live) { bil_bilisa_free(&g_cvm); g_cvm_live = false; }
+}
+
+// Drive `run`, step the C oracle on every RTL retire pulse. Returns false on timeout / setup fail.
+bool lockstep_run(const Vec& v) {
+  const std::string& n = v.name;
+  cvm_release();
+  BilBudget b;
+  b.max_cycles = v.max_cycles;
+  b.max_out_bytes = v.max_out;
+  b.max_mem_pages = static_cast<uint16_t>(v.pages);
+  const int rc = bil_bilisa_init_tariff(&g_cvm, v.code.data(), static_cast<uint32_t>(v.code.size()),
+                                        v.entry, b, static_cast<uint8_t>(v.caps),
+                                        static_cast<uint8_t>(v.tariff));
+  CHECK(n, rc == 0, "lockstep: C oracle rejected init (rc=%d) but RTL accepted", rc);
+  if (rc != 0) return false;
+  g_cvm_live = true;
+  ++g_lock_cases;
+  g_lock_diverged = false;
+
+  pulse(top->run_i);
+
+  struct W { uint32_t addr; uint8_t byte; };
+  std::vector<W> mem_w, out_w;
+  uint64_t retire = 0;
+  bool c_done = false;
+  bool diverged = false;
+
+  auto fail = [&](const char* what, uint64_t rtl, uint64_t c) {
+    ++g_fail;
+    ++g_checks;
+    diverged = true;
+    g_lock_diverged = true;
+    if (g_lock_msgs++ < kMaxLockMsgs)
+      std::printf("FAIL [%s] retire#%llu %s: rtl=0x%llx c=0x%llx\n", n.c_str(),
+                  static_cast<unsigned long long>(retire), what,
+                  static_cast<unsigned long long>(rtl), static_cast<unsigned long long>(c));
+  };
+  auto cmp = [&](const char* what, uint64_t rtl, uint64_t c) {
+    ++g_checks;
+    if (rtl != c) fail(what, rtl, c);
+  };
+
+  for (uint64_t i = 0; i < 20'000'000; ++i) {
+    settle();
+    // pre-edge trace of this clock's writes (belong to the instruction in flight)
+    if (top->trc_wr_en_o) {
+      const uint32_t a = top->trc_wr_addr_o, d = top->trc_wr_data_o, be = top->trc_wr_be_o;
+      for (int k = 0; k < 4; ++k)
+        if (be & (1u << k)) mem_w.push_back({a + static_cast<uint32_t>(k), static_cast<uint8_t>(d >> (8 * k))});
+    }
+    if (top->trc_out_we_o) out_w.push_back({top->trc_out_waddr_o, top->trc_out_wdata_o});
+
+    if (top->retire_o && !c_done) {
+      ++retire;
+      BilIsaResult r;
+      std::memset(&r, 0, sizeof(r));
+      const int st = bil_bilisa_step(&g_cvm, &r);
+      ++g_retires;
+      ++g_retires_by_tariff[v.tariff];
+
+      cmp("pc", top->dbg_pc_o, g_cvm.pc);
+      cmp("cycles", top->cycles_o, g_cvm.account.cycles);
+      for (uint32_t k = 0; k < 32; ++k) {
+        top->dbg_reg_i = static_cast<uint8_t>(k);
+        settle();
+        if (top->dbg_reg_o != g_cvm.x[k]) {
+          char nm[16];
+          std::snprintf(nm, sizeof nm, "x%u", k);
+          fail(nm, top->dbg_reg_o, g_cvm.x[k]);
+        }
+        ++g_checks;
+      }
+      cmp("out_len", top->out_len_o, g_cvm.out_len);
+      cmp("caps", top->caps_at_exit_o, g_cvm.caps);
+      cmp("mem_hw", top->mem_hw_o, g_cvm.account.mem_high_water_pages);
+      for (const auto& w : mem_w) {
+        ++g_checks;
+        const uint8_t cb = w.addr < g_cvm.mem_bytes ? g_cvm.mem[w.addr] : 0xee;
+        if (w.addr >= g_cvm.mem_bytes || cb != w.byte) fail("mem_write", (uint64_t(w.addr) << 8) | w.byte, (uint64_t(w.addr) << 8) | cb);
+      }
+      for (const auto& w : out_w) {
+        ++g_checks;
+        const uint8_t cb = w.addr < g_cvm.out_len ? g_cvm.out[w.addr] : 0xee;
+        if (w.addr >= g_cvm.out_len || cb != w.byte) fail("out_write", (uint64_t(w.addr) << 8) | w.byte, (uint64_t(w.addr) << 8) | cb);
+      }
+      mem_w.clear();
+      out_w.clear();
+
+      if (st != BIL_STEP_CONTINUE) {
+        c_done = true;
+        const uint32_t ek = r.exit_kind;
+        // RTL terminal state is visible on the retire cycle itself.
+        ++g_checks;
+        if (top->exit_kind_o != ek) fail("exit_kind", top->exit_kind_o, ek);
+        cmp("fault_kind", top->exit_kind_o == 2 ? top->fault_kind_o : 0, r.fault_kind);
+        if (ek == BIL_EXIT_FAULT) cmp("fault_payload", top->fault_payload_o, r.fault_payload);
+        cmp("step_class", st, ek == BIL_EXIT_FAULT ? BIL_STEP_FAULT : BIL_STEP_EXIT);
+      } else {
+        // CONTINUE: RTL must not be terminal
+        ++g_checks;
+        if (top->exit_kind_o != 0 || top->done_o) fail("premature_done", top->exit_kind_o, 0);
+      }
+      if (diverged) break;  // first divergence only; later state is meaningless
+    }
+    if (top->state_o == ST_DONE || top->state_o == ST_ERR) break;
+    tick();
+  }
+  if (!c_done && !diverged) {
+    ++g_fail; ++g_checks;
+    std::printf("FAIL [%s] lockstep: RTL reached DONE/timeout without terminal retire vs C\n", n.c_str());
+  }
+  if (diverged) {
+    // let the RTL finish so the rest of the harness (dispose probe) stays coherent
+    wait_state({ST_DONE, ST_ERR});
+  }
+  return true;
+}
+
+// End of case (pre-dispose): C end-state digest vs RTL-derived `st` digest; out bytes.
+void lockstep_end(const std::string& n, const Bytes& rtl_state_digest, const Bytes& rtl_out) {
+  if (!g_cvm_live || g_lock_diverged) return;
+  uint8_t cd[32];
+  bil_bilisa_state_digest(&g_cvm, cd);
+  CHECK(n, hex(Bytes(cd, cd + 32)) == hex(rtl_state_digest), "lockstep: RTL state digest != C state digest");
+  CHECK(n, rtl_out.size() == g_cvm.out_len &&
+               (rtl_out.empty() || std::memcmp(rtl_out.data(), g_cvm.out, rtl_out.size()) == 0),
+        "lockstep: out buffer != C out buffer (rtl len %zu, c len %u)", rtl_out.size(), g_cvm.out_len);
+}
+#endif
+
 // Returns true when the case ran through to DONE.
 bool run_case(const Vec& v) {
   const std::string& n = v.name;
@@ -309,8 +465,13 @@ bool run_case(const Vec& v) {
   CHECK(n, top->state_o == ST_LOADED, "commit rejected err=0x%x", top->err_o);
   if (top->state_o != ST_LOADED) return false;
 
+#ifdef BIL_LOCKSTEP
+  lockstep_run(v);
+  if (top->state_o != ST_DONE) { CHECK(n, false, "run did not reach DONE (state %d)", top->state_o); return false; }
+#else
   pulse(top->run_i);
   if (!wait_state({ST_DONE})) { CHECK(n, false, "run timeout (state %d)", top->state_o); return false; }
+#endif
   settle();
 
   const uint32_t exit_tag = top->exit_kind_o;
@@ -376,6 +537,17 @@ bool run_case(const Vec& v) {
   for (uint32_t a = 0; a < mem.size(); ++a) mem[a] = rd_dbg_mem(a);
   const Bytes md = sha256(mem);
   st.insert(st.end(), md.begin(), md.end());
+#ifdef BIL_LOCKSTEP
+  {
+    Bytes ob;
+    for (uint32_t i = 0; i < top->out_len_o; ++i) {
+      top->dbg_out_addr_i = i;
+      settle();
+      ob.push_back(top->dbg_out_o);
+    }
+    lockstep_end(n, sha256(st), ob);
+  }
+#endif
   if (!v.state_digest.empty())
     CHECK(n, hex(sha256(st)) == v.state_digest, "state_digest %s != %s", hex(sha256(st)).c_str(),
           v.state_digest.c_str());
@@ -554,13 +726,26 @@ int main(int argc, char** argv) {
     (void)passed_before;
   }
   dispose_and_probe("final", g_prev_pages, kOutDepth);
+#ifdef BIL_LOCKSTEP
+  cvm_release();
+#endif
 
   std::printf("bilisa-parity: %zu cases run (%zu named + %zu corpus + directed), %llu clocks\n", ran, named, corp,
               static_cast<unsigned long long>(g_clocks));
   for (const auto& [tier, c] : tiers)
     std::printf("  %-14s %d/%d ok\n", tier.c_str(), c.second, c.first);
+#ifdef BIL_LOCKSTEP
+  std::printf("bilisa-dpi: %llu retires lockstepped vs bil_bilisa_step over %llu cases",
+              static_cast<unsigned long long>(g_retires), static_cast<unsigned long long>(g_lock_cases));
+  for (const auto& [t, c] : g_retires_by_tariff)
+    std::printf(" | tariff %u: %llu", t, static_cast<unsigned long long>(c));
+  std::printf("\n");
+  std::printf("%s (%d checks, %d failed)\n", g_fail ? "BILISA LOCKSTEP FAILED" : "BILISA LOCKSTEP OK",
+              g_checks, g_fail);
+#else
   std::printf("%s (%d checks, %d failed)\n", g_fail ? "BILISA PARITY FAILED" : "BILISA PARITY OK",
               g_checks, g_fail);
+#endif
   delete top;
   return g_fail ? 1 : 0;
 }

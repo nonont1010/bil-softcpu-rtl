@@ -75,7 +75,20 @@ module bil_bilisa_top #(
     input  logic [31:0]  dbg_mem_addr_i,
     output logic [7:0]   dbg_mem_o,
     input  logic [31:0]  dbg_out_addr_i,
-    output logic [7:0]   dbg_out_o
+    output logic [7:0]   dbg_out_o,
+
+    // Retire / store trace (observation only; used by `make -C sim bilisa-dpi`).
+    // retire_o: one clock per architectural retire (see bil_bilisa_core).
+    // trc_*: the core's guest-RAM write and out-buffer write strobes, valid in the
+    // clock BEFORE the edge that commits them (sample pre-posedge).
+    output logic         retire_o,
+    output logic         trc_wr_en_o,
+    output logic [31:0]  trc_wr_addr_o,
+    output logic [31:0]  trc_wr_data_o,
+    output logic [3:0]   trc_wr_be_o,
+    output logic         trc_out_we_o,
+    output logic [31:0]  trc_out_waddr_o,
+    output logic [7:0]   trc_out_wdata_o
 );
 
   localparam logic [3:0] ST_IDLE = 4'd0, ST_CLEAR = 4'd1, ST_LOAD = 4'd2, ST_COMMIT = 4'd3,
@@ -131,7 +144,7 @@ module bil_bilisa_top #(
       .tariff_i(core_tariff_i),
       .max_cycles_i(core_max_cycles), .max_out_i(core_max_out), .max_pages_i(core_max_pages),
       .run_i(run_fire),
-      .done_o(core_done), .exit_kind_o(core_exit), .fault_kind_o(core_fkind),
+      .done_o(core_done), .retire_o(retire_o), .exit_kind_o(core_exit), .fault_kind_o(core_fkind),
       .fault_payload_o(core_fpay), .cycles_o(core_cycles), .hw_o(core_hw),
       .caps_o(core_caps), .pc_o(core_pc), .out_len_o(core_out_len),
       .mem_bytes_o(core_mem_bytes),
@@ -175,6 +188,14 @@ module bil_bilisa_top #(
   );
 
   assign dbg_pc_o = core_pc;
+
+  assign trc_wr_en_o     = wr_en && (st_q == T_RUN);
+  assign trc_wr_addr_o   = wr_addr;
+  assign trc_wr_data_o   = wr_data;
+  assign trc_wr_be_o     = wr_be;
+  assign trc_out_we_o    = core_out_we;
+  assign trc_out_waddr_o = 32'(core_out_waddr);
+  assign trc_out_wdata_o = core_out_wdata;
 
   // ---- out buffer (combo read via mux; avoids bare-array sv2v/Yosys sens) ------
   logic [7:0] outb [0:OUT_DEPTH-1];

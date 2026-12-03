@@ -51,6 +51,7 @@ BilISA (`bilisa/2`, 3A M4+M5 — separate device, SoftISA targets above unchange
 
 ```bash
 make -C sim bilisa-parity        # v2_* + v2t2_* + corpus + directed; digests in RTL
+make -C sim bilisa-dpi           # bilisa-parity + per-retire lockstep vs bil_bilisa_step (needs ../bilkrnl C sources; BILKRNL_ROOT=)
 make -C sim bilisa-smoke         # idle probe only
 make -C sim bilisa-vectors-check # fail if tb/bilisa_vectors drifted from ../bilkrnl
 make -C synth bilisa             # Yosys synth_ice40 (HX8K P&R does not fit; see docs/bilisa-m5.md)
@@ -85,8 +86,10 @@ deviations (out buffer depth, bus wait states), and the `VERSION` freeze conditi
 
 BilISA (3A M4): `make -C sim bilisa-parity` is **green in Verilator** for tariff_id = 1 (20 `v2_*`
 goldens + 256-case corpus) **and** tariff_id = 2 (4 named `v2t2_*` int8 tile jobs), including
-BKART2 digests and the architectural end state. **Partial:** no XL_GFX (custom-0), no DPI
-lockstep, sim-only memory model (not in SoftISA synth). Details:
+BKART2 digests and the architectural end state. `make -C sim bilisa-dpi` additionally steps the
+real bilkrnl C oracle (`bil_bilisa_step`) on every RTL retire and compares pc / cycles / x0..x31 /
+out_len / caps / writes. **Partial:** no XL_GFX (custom-0), lockstep is a C-linked Verilator harness
+(not SV DPI-C), sim-only memory model (not in SoftISA synth). Details:
 [`docs/bilisa-status.md`](docs/bilisa-status.md).
 
 Stock bilkrnl `./scripts/verify.sh` does not touch this repo.

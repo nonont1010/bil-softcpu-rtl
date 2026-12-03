@@ -41,6 +41,11 @@ module bil_bilisa_core #(
     input  logic        run_i,
 
     output logic        done_o,
+    // One-clock pulse in the first cycle after an architectural retire (the
+    // C `bil_bilisa_step` boundary): high when the FSM has just entered C_IF
+    // (instruction completed) or C_DONE (Halt / Budget / Fault step). Pure
+    // observation — no effect on state; used by the per-retire lockstep TB.
+    output logic        retire_o,
     output logic [1:0]  exit_kind_o,
     output logic [15:0] fault_kind_o,
     output logic [31:0] fault_payload_o,
@@ -157,6 +162,16 @@ module bil_bilisa_core #(
   assign caps_o       = caps_q;
   assign out_len_o    = out_len_q;
   assign done_o       = (cst_q == C_DONE);
+
+  // Retire monitor: a state change into C_IF / C_DONE from anything but C_IDLE
+  // (run start is not a retire). Arch state is stable for >= 1 clock after.
+  cst_e cst_prev_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) cst_prev_q <= C_IDLE;
+    else        cst_prev_q <= cst_q;
+  end
+  assign retire_o = (cst_q != cst_prev_q) && (cst_prev_q != C_IDLE) &&
+                    (cst_q == C_IF || cst_q == C_DONE);
   assign exit_kind_o  = exit_q;
   assign fault_kind_o = fkind_q;
   assign fault_payload_o = fpay_q;
