@@ -132,15 +132,9 @@ module bil_bilisa_core #(
   logic signed [7:0]  t_a_q   [0:XL_A_MAX-1];
   logic signed [7:0]  t_b_q   [0:XL_B_MAX-1];
   logic signed [31:0] t_acc_q [0:XL_ACC_MAX-1];
-  // Muxed read for STORE (avoid bare unpacked-array sensitivity after sv2v/Yosys).
-  logic signed [31:0] t_acc_rdata;
-  always_comb begin
-    t_acc_rdata = t_acc_q[0];
-    for (int i = 1; i < XL_ACC_MAX; i++)
-      if (XL_ACC_AW'(i) == xl_i_q[XL_ACC_AW-1:0]) t_acc_rdata = t_acc_q[i];
-  end
 
   // xl_op: 0=cfg, 1=row, 2=col, 4=store
+  // Declared before t_acc_rdata mux (Verilator ≥5.055 USEBEFOREDECL).
   logic [2:0]  xl_op_q;
   logic [31:0] xl_desc_q;
   logic [1:0]  xl_di_q;
@@ -150,6 +144,14 @@ module bil_bilisa_core #(
   logic [31:0] insn_q;
   logic [31:0] ld_addr_q;
   logic        phase_q; // 0=present addr, 1=consume rd_data (COPY / XL beats)
+
+  // Muxed read for STORE (avoid bare unpacked-array sensitivity after sv2v/Yosys).
+  logic signed [31:0] t_acc_rdata;
+  always_comb begin
+    t_acc_rdata = t_acc_q[0];
+    for (int i = 1; i < XL_ACC_MAX; i++)
+      if (XL_ACC_AW'(i) == xl_i_q[XL_ACC_AW-1:0]) t_acc_rdata = t_acc_q[i];
+  end
 
   assign pc_o         = pc_q;
   assign caps_o       = caps_q;
