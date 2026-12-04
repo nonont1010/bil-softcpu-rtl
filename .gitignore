@@ -19,3 +19,4 @@ sim/build-bilisa-wb/
 sim/build-litex/
 .venv-litex/
 __pycache__/
+sim/build-litex-vex/
