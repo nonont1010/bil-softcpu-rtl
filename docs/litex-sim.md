@@ -9,7 +9,8 @@ with no physical board.
 |-------|--------|
 | `rtl/bil_wb_slave.sv` + `bil_softcpu_wb.sv` / `bil_bilisa_wb.sv` (Wishbone classic slave) | **Verilator-proven**: SoftISA 14 vectors x (RUN+STEP), BilISA `chamber7` (14 cases), adapter protocol checks |
 | `soc/litex_bil_sim.py` (CPU-less LiteX SoC, LiteX bus interconnect + decoder) | **Verilator-proven when LiteX is installed**: generated with litex 2024.12 / migen 0.10.0 (Python 3.15), same vectors replayed through the generated SoC |
-| LiteX SoC with a CPU (VexRiscv etc.), BIOS, Linux, DTS, drivers | **Not built, not tested** |
+| `soc/litex_bil_vex.py` + `soc/vex-magic-fw` (LiteX SoC with a **VexRiscv `minimal`** rv32i guest, ROM/SRAM, same device bases) | **Verilator-proven when LiteX + `pythondata-cpu-vexriscv` + an rv32i riscv gcc are present**: the guest reads SoftISA `MAGIC` and BilISA `MAGIC` over Wishbone and reports via a sim mailbox. **MAGIC probe only**: no `BEGIN`/`RUN`, no digest/parity from the guest |
+| BIOS, Linux, DTS, drivers, interrupts (IRQ is wired to the CPU but never enabled), UART, any board / on-silicon run | **Not built, not tested** |
 | Synthesis of the Wishbone wrap, timing, pins, board | **Not done.** Bridge-only synth numbers are in `docs/bilisa-host-bridge.md`; the adapter adds ~one FF and a few gates but was not synthesized separately |
 | Clock-domain crossing to a typical LiteX `sys_clk` | **Not addressed** (device Fmax ~14 MHz open-tools on ECP5-45F, `docs/bilisa-m5.md`) |
 
@@ -25,6 +26,7 @@ make -C sim wb-parity                    # SoftISA vectors (RUN+STEP) through bi
 make -C sim bilisa-wb-parity BRIDGE_SUBSET=chamber7   # BilISA subset (all|named|chamber7)
 make -C sim wb-all                       # wb-adapter + wb-parity + bilisa-wb-parity chamber7
 make -C sim litex-sim BRIDGE_SUBSET=chamber7          # LiteX-generated SoC (needs litex)
+make -C sim litex-vex-magic              # VexRiscv guest probes both MAGICs (see below)
 ```
 
 `wb-smoke` / `bilisa-wb-smoke` are the no-vector probes (no parity claim). `litex-sim` SKIPs
@@ -41,6 +43,33 @@ their SoC addresses, independent state, partial-lane write -> `err`; (2) `tb/sim
 the generated `litex_bil_soc`, via `tb/litex/tb_*_wb_top.sv` shims (same module names/ports as
 `tb/tb_*_wb_top.sv`; only one set is ever compiled). Default run also takes `BRIDGE_SUBSET`
 (default `all` = full corpus, slow; `chamber7` is the quick cut used above).
+
+## VexRiscv guest MAGIC probe (`make -C sim litex-vex-magic`)
+
+`soc/litex_bil_vex.py` builds a LiteX `SoCCore` with VexRiscv (`minimal`: rv32i, no caches), a 4 KiB
+boot ROM (firmware baked into the ROM init, reset vector `0x0`), 4 KiB SRAM (`0x1000_0000`, stack),
+`bus_timeout=None`, and the same two slaves at the same bases as `litex_bil_sim.py`. SoftISA is built
+with `MAX_PAGES=2`, `OUT_DEPTH=2048` (the probe never stalls the bus; a guest that issues `BEGIN`
+would otherwise hold it for >1e6 clocks). A sim-only mailbox slave at `0x9000_0000`
+(`+0` RESULT, `+4` SoftISA value seen, `+8` BilISA value seen, `+C` MODE input) is the guest's only
+output; there is no UART and no BIOS.
+
+`soc/vex-magic-fw` (`crt0.S`, `main.c`, `link.ld`; rv32i/ilp32, no libc) reads `0x8000_0000` and
+`0x8001_0000`, writes `RESULT = 0xBE110000 | bilisa_ok<<1 | softisa_ok` (PASS = `0xBE110003`) and spins.
+`tb/litex_vex_main.cpp` does not trust the verdict alone: it also compares the raw values the guest
+read with `0x314C4942` / `0x42494C32`, and runs a **negative control** (MODE=1 corrupts the guest's
+SoftISA expectation; the guest must report `0xBE110002`). Typical run: PASS in ~103 clocks.
+
+The target SKIPs (exit 0, loud "NO VEXRISCV-GUEST CLAIM") if LiteX/migen, the VexRiscv core data
+(`pip install pythondata-cpu-vexriscv`) or an rv32i-capable riscv gcc is missing (`RISCV_PREFIX=` or
+PATH, falling back to `~/tools/bilisa-spike/root/usr/bin`); with tools present a failure is a hard
+error. Stock bilkrnl verify never requires it.
+
+Hazard found while bringing this up: on LiteX's default shared (ibus+dbus) interconnect, VexRiscv
+`minimal` prefetches a spin loop without ever dropping ibus `CYC`, which starves a posted dbus
+store forever. The firmware therefore reads the mailbox back before spinning (a dependent load
+stalls the pipeline until the store lands). Any later guest that spins after an MMIO store on this
+SoC needs the same discipline (or a crossbar interconnect).
 
 ## SoC memory map (sim SoC, `soc/litex_bil_sim.py`)
 
@@ -104,15 +133,18 @@ soc.bus.add_slave("bil_soft", soc.bil_soft.bus,
 soc.submodules.bil_bilisa = BilBilISA(platform)
 soc.bus.add_slave("bil_bilisa", soc.bil_bilisa.bus,
                   SoCRegion(origin=0x8001_0000, size=0x1_0000, cached=False))
-soc.irq.add("bil_bilisa")   # CPU SoCs only; untested (the sim SoC has no CPU)
+soc.irq.add("bil_bilisa")   # CPU SoCs only; needs an EventManager (`.ev.irq`); the Vex sim SoC
+                            # wires the level via a shim but never enables interrupts
 ```
 
 Each wrapper `Instance`s `bil_softcpu_wb` / `bil_bilisa_wb`, adds the RTL sources to the platform
 and exposes a 32-bit `wishbone.Interface` (word addressing, 16 byte-address bits). Only the
-CPU-less sim SoC path was run. A CSR-bus (`csr.bank`) mapping is deliberately not used (large
+CPU-less sim SoC path and the VexRiscv MAGIC-probe SoC were run. A CSR-bus (`csr.bank`) mapping is deliberately not used (large
 digest/debug windows; Wishbone slave is the intended attach).
 
 ## Not claimed
 
-No CPU-driven SoC, no Linux/guest driver, no DTS, no pins/PCF, no timing, no P&R of the wrap, no
-board. `litex-sim` proves protocol/decode/digest parity of the LiteX-generated SoC in Verilator only.
+No Linux/guest driver, no BIOS, no DTS, no pins/PCF, no timing, no P&R of the wrap, no board, no
+on-silicon run. `litex-sim` proves protocol/decode/digest parity of the LiteX-generated SoC in
+Verilator only; `litex-vex-magic` proves only that a simulated VexRiscv rv32i guest can read both
+`MAGIC` words through the LiteX interconnect (no `BEGIN`/`RUN`/digest from the guest).

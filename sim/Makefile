@@ -35,6 +35,10 @@
 #   make -C sim wb-all            wb-adapter + wb-parity + bilisa-wb-parity BRIDGE_SUBSET=chamber7
 #   make -C sim litex-sim         LiteX-generated SoC (litex/litex_bil_sim.py) through Verilator;
 #                                 SKIPs loudly if LiteX is not importable (LITEX_PYTHON=...)
+#   make -C sim litex-vex-magic   LiteX SoC with a VexRiscv (minimal) guest: rv32i firmware
+#                                 (soc/vex-magic-fw) probes SoftISA + BilISA MAGIC over Wishbone;
+#                                 needs litex + pythondata-cpu-vexriscv + riscv gcc (rv32i), else
+#                                 SKIPs loudly (exit 0, "NO VEXRISCV-GUEST CLAIM"). Sim only.
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -63,7 +67,7 @@ VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
-.PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim
+.PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
 
@@ -362,6 +366,14 @@ litex-sim:
 	    --subset $(BRIDGE_SUBSET); \
 	fi
 
+# ---- VexRiscv guest probing both MAGICs (optional; litex + vexriscv data + riscv gcc) ----------
+# See docs/litex-sim.md. Builds firmware, soc/litex_bil_vex.py SoC, Verilator, runs tb/litex_vex_main.cpp.
+LVX_BUILD ?= $(ROOT)/sim/build-litex-vex
+
+litex-vex-magic:
+	@ROOT=$(ROOT) RTL=$(RTL) TB=$(TB) VERILATOR=$(VERILATOR) LITEX_PYTHON=$(LITEX_PYTHON) \
+	  LVX_BUILD=$(LVX_BUILD) RISCV_PREFIX=$(RISCV_PREFIX) $(ROOT)/sim/run-litex-vex-magic.sh
+
 bilisa-vectors:
 	python3 $(ROOT)/tools/gen_bilisa_vectors.py
 
@@ -379,4 +391,4 @@ clean:
 	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi \
 	  $(ROOT)/sim/build-bilisa-bridge \
 	  $(ROOT)/sim/build-bilisa-scalar $(ROOT)/sim/build-wb-adapter $(ROOT)/sim/build-wb \
-	  $(ROOT)/sim/build-bilisa-wb $(ROOT)/sim/build-litex
+	  $(ROOT)/sim/build-bilisa-wb $(ROOT)/sim/build-litex $(ROOT)/sim/build-litex-vex

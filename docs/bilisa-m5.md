@@ -68,7 +68,8 @@ Still unconstrained pins / no board bring-up — **do not claim on-silicon succe
   registered-request CSR bus; `make -C sim bilisa-bridge-parity` replays the full vector set
   through it. CSR map: `docs/bilisa-host-bridge.md`. Wishbone slave adapter + CPU-less LiteX
   sim SoC (Verilator): `docs/litex-sim.md` (`make -C sim bilisa-wb-parity BRIDGE_SUBSET=chamber7`,
-  `make -C sim litex-sim`). No LiteX SoC with a CPU, no board.
+  `make -C sim litex-sim`). A VexRiscv guest only probes the two MAGICs in sim
+  (`make -C sim litex-vex-magic`); no BIOS/Linux/driver, no board.
 - **Weight-stationary XL array:** sim-landed (see below); synth default stays scalar.
 
 ## XL weight-stationary PE array (`XL_ARRAY`)
