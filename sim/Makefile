@@ -39,6 +39,10 @@
 #                                 (soc/vex-magic-fw) probes SoftISA + BilISA MAGIC over Wishbone;
 #                                 needs litex + pythondata-cpu-vexriscv + riscv gcc (rv32i), else
 #                                 SKIPs loudly (exit 0, "NO VEXRISCV-GUEST CLAIM"). Sim only.
+#   make -C sim litex-vex-chamber same SoC, guest firmware (soc/vex-chamber-fw) drives SoftISA
+#                                 (14 vectors, RUN+STEP) and BilISA (24 named vectors) through
+#                                 BEGIN/RUN/digest/ZEROIZE and checks the goldens; harness re-checks
+#                                 the raw values it streams. Same tool needs / SKIP. Sim only.
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -67,7 +71,7 @@ VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
-.PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic
+.PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic litex-vex-chamber
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
 
@@ -370,9 +374,14 @@ litex-sim:
 # See docs/litex-sim.md. Builds firmware, soc/litex_bil_vex.py SoC, Verilator, runs tb/litex_vex_main.cpp.
 LVX_BUILD ?= $(ROOT)/sim/build-litex-vex
 
+LVX_ENV = ROOT=$(ROOT) RTL=$(RTL) TB=$(TB) VERILATOR=$(VERILATOR) LITEX_PYTHON=$(LITEX_PYTHON) \
+	  LVX_BUILD=$(LVX_BUILD) RISCV_PREFIX=$(RISCV_PREFIX)
+
 litex-vex-magic:
-	@ROOT=$(ROOT) RTL=$(RTL) TB=$(TB) VERILATOR=$(VERILATOR) LITEX_PYTHON=$(LITEX_PYTHON) \
-	  LVX_BUILD=$(LVX_BUILD) RISCV_PREFIX=$(RISCV_PREFIX) $(ROOT)/sim/run-litex-vex-magic.sh
+	@$(LVX_ENV) $(ROOT)/sim/run-litex-vex.sh magic
+
+litex-vex-chamber:
+	@$(LVX_ENV) $(ROOT)/sim/run-litex-vex.sh chamber
 
 bilisa-vectors:
 	python3 $(ROOT)/tools/gen_bilisa_vectors.py

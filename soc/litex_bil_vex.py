@@ -7,8 +7,8 @@
 # (firmware baked into the ROM init), 4 KiB SRAM and a tiny sim mailbox the guest reports through.
 # No BIOS, no Linux, no board, no UART.
 #
-#   0x0000_0000  4 KiB   rom        (soc/vex-magic-fw, reset vector)
-#   0x1000_0000  4 KiB   sram       (stack)
+#   0x0000_0000  4 KiB   rom        (firmware, reset vector; --rom-size, 32 KiB for vex-chamber-fw)
+#   0x1000_0000  4 KiB   sram       (stack; --sram-size, 8 KiB for vex-chamber-fw)
 #   0x8000_0000  64 KiB  bil_soft   (SoftISA, MAGIC 'BIL1')   MAX_PAGES=2 here
 #   0x8001_0000  64 KiB  bil_bilisa (BilISA,  MAGIC 'BIL2')
 #   0x9000_0000  4 KiB   mailbox    (sim-only result port; see mbox_* pads)
@@ -16,7 +16,8 @@
 #   python3 soc/litex_bil_vex.py --firmware fw.bin --build-dir sim/build-litex-vex/gen
 #
 # Writes <build-dir>/litex_bil_vex_soc.v (+ ROM init file, cwd-relative) and sources.txt.
-# `make -C sim litex-vex-magic` builds the firmware, this SoC, and runs it in Verilator.
+# `make -C sim litex-vex-magic` / `litex-vex-chamber` build the firmware, this SoC, and run it
+# in Verilator.
 
 import argparse
 import os
@@ -52,6 +53,8 @@ _io = [
         Subsignal("soft",   Pins(32)),   # value the guest read at 0x8000_0000
         Subsignal("bil",    Pins(32)),   # value the guest read at 0x8001_0000
         Subsignal("mode",   Pins(32)),   # harness -> guest (guest reads at +0xC)
+        Subsignal("log_valid", Pins(1)),  # one-cycle pulse per guest write to +0x10
+        Subsignal("log_data",  Pins(32)),
     ),
     ("bilisa_irq",  0, Pins(1)),
     ("bilisa_idle", 0, Pins(1)),
@@ -77,21 +80,26 @@ class CRG(Module):
 
 
 class SimMailbox(LiteXModule):
-    """Word-addressed Wishbone slave: +0 RESULT (write sets done), +4 SOFT, +8 BIL, +C MODE (ro)."""
+    """Word-addressed Wishbone slave: +0 RESULT (write sets done), +4 SOFT, +8 BIL, +C MODE (ro),
+    +0x10 LOG (write-only stream: each write pulses log_valid with log_data for one clock)."""
     def __init__(self, pads):
         self.bus = bus = wishbone.Interface(data_width=32, address_width=16, addressing="word")
         done   = Signal()
         result = Signal(32)
         soft   = Signal(32)
         bil    = Signal(32)
-        sel    = bus.adr[:2]
+        log_valid = Signal()
+        log_data  = Signal(32)
+        sel    = bus.adr[:3]
         self.sync += [
             bus.ack.eq(bus.cyc & bus.stb & ~bus.ack),
+            log_valid.eq(0),
             If(bus.cyc & bus.stb & bus.we & ~bus.ack,
                 Case(sel, {
                     0: [result.eq(bus.dat_w), done.eq(1)],
                     1: soft.eq(bus.dat_w),
                     2: bil.eq(bus.dat_w),
+                    4: [log_valid.eq(1), log_data.eq(bus.dat_w)],
                 })),
         ]
         self.comb += [
@@ -100,8 +108,10 @@ class SimMailbox(LiteXModule):
                 1: bus.dat_r.eq(soft),
                 2: bus.dat_r.eq(bil),
                 3: bus.dat_r.eq(pads.mode),
+                "default": bus.dat_r.eq(0),
             }),
             pads.done.eq(done), pads.result.eq(result), pads.soft.eq(soft), pads.bil.eq(bil),
+            pads.log_valid.eq(log_valid), pads.log_data.eq(log_data),
         ]
 
 
@@ -112,15 +122,16 @@ class _IrqShim(LiteXModule):
 
 
 class BilVexSoC(SoCCore):
-    def __init__(self, platform, rom_init):
+    def __init__(self, platform, rom_init, rom_size=ROM_SIZE, sram_size=SRAM_SIZE):
         SoCCore.__init__(self, platform, clk_freq=int(1e6),
                          cpu_type="vexriscv", cpu_variant="minimal",
-                         integrated_rom_size=ROM_SIZE, integrated_rom_init=rom_init,
-                         integrated_sram_size=SRAM_SIZE,
+                         integrated_rom_size=rom_size, integrated_rom_init=rom_init,
+                         integrated_sram_size=sram_size,
                          ident="bil-softcpu-rtl LiteX sim SoC (VexRiscv guest)",
                          with_uart=False, with_timer=False, with_ctrl=False,
                          # Same reason as litex_bil_sim.py: no fake-ack bus timeout (MAX_PAGES=2
-                         # keeps stalls short; the MAGIC probe itself never stalls).
+                         # keeps stalls short; SoftISA RUN/BEGIN/ZEROIZE from the chamber guest
+                         # hold the bus until done).
                          bus_timeout=None)
         self.submodules.crg = CRG(platform)
 
@@ -144,10 +155,10 @@ class BilVexSoC(SoCCore):
         ]
 
 
-def load_words(path):
+def load_words(path, rom_size):
     data = open(path, "rb").read()
-    if len(data) > ROM_SIZE:
-        sys.exit("firmware %d bytes > ROM %d" % (len(data), ROM_SIZE))
+    if len(data) > rom_size:
+        sys.exit("firmware %d bytes > ROM %d" % (len(data), rom_size))
     data += b"\0" * (-len(data) % 4)
     return list(struct.unpack("<%dI" % (len(data) // 4), data))
 
@@ -155,14 +166,18 @@ def load_words(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build-dir", default="sim/build-litex-vex/gen")
-    ap.add_argument("--firmware", required=True, help="raw rv32i binary linked at 0x0 (soc/vex-magic-fw)")
+    ap.add_argument("--firmware", required=True, help="raw rv32i binary linked at 0x0 (soc/vex-*-fw)")
+    ap.add_argument("--rom-size", type=lambda x: int(x, 0), default=ROM_SIZE,
+                    help="boot ROM bytes; must match the firmware link.ld (default 0x1000)")
+    ap.add_argument("--sram-size", type=lambda x: int(x, 0), default=SRAM_SIZE,
+                    help="SRAM bytes; must match the firmware link.ld (default 0x1000)")
     args = ap.parse_args()
     fw = os.path.abspath(args.firmware)
     os.makedirs(args.build_dir, exist_ok=True)
     os.chdir(args.build_dir)          # LiteX drops <name>_mem.init (ROM image) in the cwd
 
     platform = SimPlat()
-    soc = BilVexSoC(platform, load_words(fw))
+    soc = BilVexSoC(platform, load_words(fw, args.rom_size), args.rom_size, args.sram_size)
     v = platform.get_verilog(soc, name="litex_bil_vex_soc")
     v.write("litex_bil_vex_soc.v")
     with open("sources.txt", "w") as f:

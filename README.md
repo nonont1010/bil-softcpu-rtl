@@ -44,6 +44,7 @@ make -C synth              # sv2v -> Yosys -> nextpnr-ice40 (HX8K); prints LC/BR
 make -C sim wb-all         # Wishbone slave wrap: adapter checks + SoftISA vectors + BilISA chamber7 (docs/litex-sim.md)
 make -C sim litex-sim      # optional: LiteX-generated CPU-less SoC in Verilator (SKIPs w/o litex; sim only, no board)
 make -C sim litex-vex-magic # optional: VexRiscv rv32i guest probes SoftISA+BilISA MAGIC in sim (SKIPs w/o litex/riscv gcc; no BIOS/Linux/board)
+make -C sim litex-vex-chamber # optional: same guest drives BEGIN/RUN/digest/ZEROIZE on both devices vs goldens (sim only, ~3 min)
 make -C synth bridge       # same flow with registered-request bridge as top (still unconstrained pins)
 
 make -C sim vectors        # regenerate tb/vectors (needs ../bilkrnl + cargo, offline)
