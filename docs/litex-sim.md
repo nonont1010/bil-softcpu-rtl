@@ -9,7 +9,8 @@ with no physical board.
 |-------|--------|
 | `rtl/bil_wb_slave.sv` + `bil_softcpu_wb.sv` / `bil_bilisa_wb.sv` (Wishbone classic slave) | **Verilator-proven**: SoftISA 14 vectors x (RUN+STEP), BilISA `chamber7` (14 cases), adapter protocol checks |
 | `soc/litex_bil_sim.py` (CPU-less LiteX SoC, LiteX bus interconnect + decoder) | **Verilator-proven when LiteX is installed**: generated with litex 2024.12 / migen 0.10.0 (Python 3.15), same vectors replayed through the generated SoC |
-| `soc/litex_bil_vex.py` + `soc/vex-magic-fw` (LiteX SoC with a **VexRiscv `minimal`** rv32i guest, ROM/SRAM, same device bases) | **Verilator-proven when LiteX + `pythondata-cpu-vexriscv` + an rv32i riscv gcc are present**: the guest reads SoftISA `MAGIC` and BilISA `MAGIC` over Wishbone and reports via a sim mailbox. **MAGIC probe only**: no `BEGIN`/`RUN`, no digest/parity from the guest |
+| `soc/litex_bil_vex.py` + `soc/vex-magic-fw` (LiteX SoC with a **VexRiscv `minimal`** rv32i guest, ROM/SRAM, same device bases) | **Verilator-proven when LiteX + `pythondata-cpu-vexriscv` + an rv32i riscv gcc are present**: the guest reads SoftISA `MAGIC` and BilISA `MAGIC` over Wishbone and reports via a sim mailbox |
+| `soc/vex-chamber-fw` on the same SoC (32 KiB ROM, 8 KiB SRAM) | **Verilator-proven, same tool needs**: the guest drives SoftISA (all 14 `tb/vectors`, RUN and STEP) and BilISA (all 24 named `tb/bilisa_vectors`, `tariff_id` 1 and 2) through BEGIN/stream/COMMIT/RUN/results/ZEROIZE and checks every golden itself (incl. guest SHA-256 of out, SoftISA artifact, BilISA BKART2 recompute); the harness re-checks the raw values the guest streamed, from the `.vec` files. Not the 256-case BilISA corpus, not the protocol/error-path cases of `parity`/`bilisa-bridge-parity` |
 | BIOS, Linux, DTS, drivers, interrupts (IRQ is wired to the CPU but never enabled), UART, any board / on-silicon run | **Not built, not tested** |
 | Synthesis of the Wishbone wrap, timing, pins, board | **Not done.** Bridge-only synth numbers are in `docs/bilisa-host-bridge.md`; the adapter adds ~one FF and a few gates but was not synthesized separately |
 | Clock-domain crossing to a typical LiteX `sys_clk` | **Not addressed** (device Fmax ~14 MHz open-tools on ECP5-45F, `docs/bilisa-m5.md`) |
@@ -27,6 +28,7 @@ make -C sim bilisa-wb-parity BRIDGE_SUBSET=chamber7   # BilISA subset (all|named
 make -C sim wb-all                       # wb-adapter + wb-parity + bilisa-wb-parity chamber7
 make -C sim litex-sim BRIDGE_SUBSET=chamber7          # LiteX-generated SoC (needs litex)
 make -C sim litex-vex-magic              # VexRiscv guest probes both MAGICs (see below)
+make -C sim litex-vex-chamber            # VexRiscv guest runs both devices vs goldens (see below)
 ```
 
 `wb-smoke` / `bilisa-wb-smoke` are the no-vector probes (no parity claim). `litex-sim` SKIPs
@@ -49,10 +51,10 @@ the generated `litex_bil_soc`, via `tb/litex/tb_*_wb_top.sv` shims (same module 
 `soc/litex_bil_vex.py` builds a LiteX `SoCCore` with VexRiscv (`minimal`: rv32i, no caches), a 4 KiB
 boot ROM (firmware baked into the ROM init, reset vector `0x0`), 4 KiB SRAM (`0x1000_0000`, stack),
 `bus_timeout=None`, and the same two slaves at the same bases as `litex_bil_sim.py`. SoftISA is built
-with `MAX_PAGES=2`, `OUT_DEPTH=2048` (the probe never stalls the bus; a guest that issues `BEGIN`
-would otherwise hold it for >1e6 clocks). A sim-only mailbox slave at `0x9000_0000`
-(`+0` RESULT, `+4` SoftISA value seen, `+8` BilISA value seen, `+C` MODE input) is the guest's only
-output; there is no UART and no BIOS.
+with `MAX_PAGES=2`, `OUT_DEPTH=2048` (at the default `MAX_PAGES=256` a guest `BEGIN`/`ZEROIZE` would hold
+the bus for >1e6 clocks; at 2 pages the chamber guest's stalls stay short). A sim-only mailbox
+slave at `0x9000_0000` (`+0` RESULT, `+4` SoftISA value seen, `+8` BilISA value seen, `+C` MODE
+input, `+0x10` LOG stream) is the guest's only output; there is no UART and no BIOS.
 
 `soc/vex-magic-fw` (`crt0.S`, `main.c`, `link.ld`; rv32i/ilp32, no libc) reads `0x8000_0000` and
 `0x8001_0000`, writes `RESULT = 0xBE110000 | bilisa_ok<<1 | softisa_ok` (PASS = `0xBE110003`) and spins.
@@ -64,6 +66,38 @@ The target SKIPs (exit 0, loud "NO VEXRISCV-GUEST CLAIM") if LiteX/migen, the Ve
 (`pip install pythondata-cpu-vexriscv`) or an rv32i-capable riscv gcc is missing (`RISCV_PREFIX=` or
 PATH, falling back to `~/tools/bilisa-spike/root/usr/bin`); with tools present a failure is a hard
 error. Stock bilkrnl verify never requires it.
+
+## VexRiscv guest chamber run (`make -C sim litex-vex-chamber`)
+
+Same SoC (`--rom-size 0x8000 --sram-size 0x2000`), firmware `soc/vex-chamber-fw` (rv32i/ilp32, no
+libc, link fails on any `.data`/`.bss`). `tools/gen_vex_fw_vectors.py` turns the committed `.vec`
+files into a C header of images and goldens, with digests pre-packed in each device's word order
+(SoftISA little-endian bytes per word, BilISA big-endian). For every vector the guest does exactly
+what the host harnesses do:
+
+- **SoftISA** (`tb/sim_main.cpp` sequence), each vector once with `RUN` and once with `STEP`
+  (steps == cycles): BEGIN_LOAD, IMG_LEN, IMG_FIFO bytes, COMMIT (LOAD_ERR/STATUS), CODE_DIGEST,
+  run, STATUS/EXIT_KIND/FAULT/CYCLES/MEM_HW/OUT_LEN, OUT_DATA drain, digests, then its own
+  SHA-256 of the out bytes and of the enclave artifact (`exit | cycles | out_len | out | code_d |
+  out_d`) against `artifact_digest`, then RESET_ZEROIZE and the zero checks.
+- **BilISA** (`tb/bilisa_bridge_main.cpp` sequence): ZEROIZE (+`zero_verified`, PC 0), config,
+  BEGIN, LD_DATA bytes, COMMIT, RUN to DONE, exit/fault/cycles/`tariff_o`, code/out/artifact
+  digests from the device, out buffer via the debug window, then its own SHA-256 of code and out
+  and the BKART2 recompute.
+
+Each vector yields a record on the mailbox **LOG** port (`+0x10`, write-only; the harness sees a
+one-clock `mbox_log_valid` pulse per word), layout in the `main.c` header comment.
+`tb/litex_vex_chamber_main.cpp` parses the `.vec` files itself (not the generated header) and checks
+every raw value, recomputes the out digests and both artifact formats from the values the guest
+read, and requires the guest's per-record fail mask to be 0. **Negative control** (MODE=1): the
+guest's expected out digest of SoftISA vector 0 and BilISA vector 0 is corrupted; exactly three
+records (SoftISA 0 RUN + STEP, BilISA 0) must report only the out-digest bit and RESULT must be
+`0xBE12F003`, while the raw values still match. PASS is `0xBE12C0DE`.
+
+Typical run: ~14.4 M clocks per mode, 52 records, 605 harness checks per mode, about 2.5 min wall
+clock including the Verilator build. A mutation check (one golden edited in a scratch copy of the
+vector dirs passed to the harness only) fails the harness while the guest still reports PASS, i.e.
+the harness does not just echo the guest.
 
 Hazard found while bringing this up: on LiteX's default shared (ibus+dbus) interconnect, VexRiscv
 `minimal` prefetches a spin loop without ever dropping ibus `CYC`, which starves a posted dbus
@@ -147,4 +181,6 @@ digest/debug windows; Wishbone slave is the intended attach).
 No Linux/guest driver, no BIOS, no DTS, no pins/PCF, no timing, no P&R of the wrap, no board, no
 on-silicon run. `litex-sim` proves protocol/decode/digest parity of the LiteX-generated SoC in
 Verilator only; `litex-vex-magic` proves only that a simulated VexRiscv rv32i guest can read both
-`MAGIC` words through the LiteX interconnect (no `BEGIN`/`RUN`/digest from the guest).
+`MAGIC` words through the LiteX interconnect; `litex-vex-chamber` proves that the same simulated
+guest, as the only bus master, drives both devices to golden-identical results for the committed
+named vectors.

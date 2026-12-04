@@ -68,8 +68,10 @@ Still unconstrained pins / no board bring-up — **do not claim on-silicon succe
   registered-request CSR bus; `make -C sim bilisa-bridge-parity` replays the full vector set
   through it. CSR map: `docs/bilisa-host-bridge.md`. Wishbone slave adapter + CPU-less LiteX
   sim SoC (Verilator): `docs/litex-sim.md` (`make -C sim bilisa-wb-parity BRIDGE_SUBSET=chamber7`,
-  `make -C sim litex-sim`). A VexRiscv guest only probes the two MAGICs in sim
-  (`make -C sim litex-vex-magic`); no BIOS/Linux/driver, no board.
+  `make -C sim litex-sim`). A bare-metal VexRiscv rv32i guest probes both MAGICs
+  (`make -C sim litex-vex-magic`) and drives the full chamber cycle on both devices against the
+  goldens (`make -C sim litex-vex-chamber`: SoftISA 14 vectors RUN+STEP, BilISA 24 named
+  vectors incl. `tariff_id=2`); sim only, no BIOS/Linux/driver, no board.
 - **Weight-stationary XL array:** sim-landed (see below); synth default stays scalar.
 
 ## XL weight-stationary PE array (`XL_ARRAY`)
@@ -121,7 +123,9 @@ harness). The sweep fails if the array's block schedule is mis-indexed.
   (`bilisa-bridge-parity`); Wishbone slave adapter (`bil_bilisa_wb`) + Verilator parity
   (`bilisa-wb-parity`, chamber7 subset checked); LiteX-generated CPU-less sim SoC runs the same
   vectors (`make -C sim litex-sim`, needs `pip install litex`)
-  - [ ] LiteX SoC with a CPU (VexRiscv/…), BIOS/driver poking `MAGIC`/`RUN` — **not done**
+  - [x] LiteX SoC with a CPU (VexRiscv `minimal`), bare-metal guest poking `MAGIC`/`BEGIN`/`RUN`/digests
+    — **sim only** (`litex-vex-magic`, `litex-vex-chamber`; `docs/litex-sim.md`)
+  - [ ] BIOS / Linux driver / DTS on that SoC — **not done**
   - [ ] CDC / `sys_clk` vs device Fmax, bus-timeout policy for long stalls (`docs/litex-sim.md`) — **open**
   - [ ] Synthesis / timing of the wrap, pins, board — **not done**
 - [ ] On-silicon / constrained pins — **no claim**
