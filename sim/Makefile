@@ -43,6 +43,10 @@
 #                                 (14 vectors, RUN+STEP) and BilISA (24 named vectors) through
 #                                 BEGIN/RUN/digest/ZEROIZE and checks the goldens; harness re-checks
 #                                 the raw values it streams. Same tool needs / SKIP. Sim only.
+#
+# QEMU <-> board bridge endpoint (sim only; client + proofs live in bilkrnl, docs/qemu-board-bridge.md):
+#   make -C sim mmio-server          SoftISA behind Wishbone, word MMIO over loopback TCP
+#   make -C sim bilisa-mmio-server   same server around bil_bilisa_wb (MAGIC probe only so far)
 
 ROOT     := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 RTL      := $(ROOT)/rtl
@@ -72,6 +76,7 @@ VECS     := $(wildcard $(VECDIR)/*.vec)
 .PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
 .PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic litex-vex-chamber
+.PHONY: mmio-server bilisa-mmio-server
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
 
@@ -323,6 +328,32 @@ bilisa-wb-smoke: $(BW_EXE)
 bilisa-wb-parity: $(BW_EXE) $(wildcard $(BI_VECDIR)/*)
 	$(BW_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES) --subset $(BRIDGE_SUBSET)
 
+# ---- TCP MMIO servers: sim-side endpoint of the QEMU <-> board bridge ------------------------
+# `make -C sim mmio-server`         SoftISA behind Wishbone (tb_wb_top), word MMIO over TCP
+# `make -C sim bilisa-mmio-server`  BilISA behind Wishbone (tb_bilisa_wb_top)
+# Binary: sim/build-mmio/Vtb_wb_top, sim/build-bilisa-mmio/Vtb_bilisa_wb_top. Run with --port N
+# (0 = ephemeral, prints "PORT n"). Protocol: tb/mmio_server_main.cpp header. Sim only.
+MS_BUILD  ?= $(ROOT)/sim/build-mmio
+MS_EXE    := $(MS_BUILD)/V$(WB_TOP)
+$(MS_EXE): $(WB_SRCS) $(TB)/mmio_server_main.cpp | check-verilator
+	@mkdir -p $(MS_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal --top-module $(WB_TOP) \
+	  -GMAX_PAGES=$(MAX_PAGES) -GOUT_DEPTH=$(OUT_DEPTH) -Mdir $(MS_BUILD) \
+	  $(WB_SRCS) $(TB)/mmio_server_main.cpp -CFLAGS "-std=c++17" -o V$(WB_TOP)
+mmio-server: $(MS_EXE)
+	@echo "built $(MS_EXE)"
+
+BMS_BUILD ?= $(ROOT)/sim/build-bilisa-mmio
+BMS_EXE   := $(BMS_BUILD)/V$(BW_TOP)
+$(BMS_EXE): $(BW_SRCS) $(TB)/mmio_server_main.cpp | check-verilator
+	@mkdir -p $(BMS_BUILD)
+	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal --top-module $(BW_TOP) \
+	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 \
+	  -Mdir $(BMS_BUILD) $(BW_SRCS) $(TB)/mmio_server_main.cpp \
+	  -CFLAGS "-std=c++17 -DBIL_SERVER_BILISA" -o V$(BW_TOP)
+bilisa-mmio-server: $(BMS_EXE)
+	@echo "built $(BMS_EXE)"
+
 wb-all: wb-adapter wb-parity
 	$(MAKE) bilisa-wb-parity BRIDGE_SUBSET=chamber7
 
@@ -372,7 +403,8 @@ litex-sim:
 
 # ---- VexRiscv guest probing both MAGICs (optional; litex + vexriscv data + riscv gcc) ----------
 # See docs/litex-sim.md. Builds firmware, soc/litex_bil_vex.py SoC, Verilator, runs tb/litex_vex_main.cpp.
-LVX_BUILD ?= $(ROOT)/sim/build-litex-vex
+LVX_BUILD ?= $(ROOT)/sim/build-litex-vex \
+	  $(ROOT)/sim/build-mmio $(ROOT)/sim/build-bilisa-mmio
 
 LVX_ENV = ROOT=$(ROOT) RTL=$(RTL) TB=$(TB) VERILATOR=$(VERILATOR) LITEX_PYTHON=$(LITEX_PYTHON) \
 	  LVX_BUILD=$(LVX_BUILD) RISCV_PREFIX=$(RISCV_PREFIX)
