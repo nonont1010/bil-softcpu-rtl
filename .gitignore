@@ -20,3 +20,5 @@ sim/build-litex/
 .venv-litex/
 __pycache__/
 sim/build-litex-vex/
+sim/build-mmio/
+sim/build-bilisa-mmio/
