@@ -1,0 +1,14 @@
+# Formal Lean 4 Proofs for `bil-softcpu-rtl`
+
+Zero-dependency Lean 4.36.0 proofs (`lake build`) covering RTL area optimizations and host-bus contracts:
+
+- `RtlOptProofs/Sha256ZeroBlk.lean` — Bit-exact (`BitVec 32`) equivalence of the `blk_q`-free `rtl/bil_sha256.sv` unified-window schedule (eliminating 512 flip-flops + 64:4 byte mux).
+- `RtlOptProofs/OutBufBanking.lean` — `bv_decide` (`OUT_DEPTH ∈ {256, 2048, 4096}`) and parametric bijection + write-coherence proofs for `rtl/bil_softcpu_top.sv`'s 4-bank sync-read output buffer.
+- `RtlOptProofs/XlArrayTiling.lean` — Parametric `(PE_R, PE_C)` `C_XL_PULSE` equivalence (`rtl/bil_bilisa_core.sv` + `rtl/bil_bilisa_xl_array.sv`), signed `i32` no-overflow (`K ≤ 64 ⇒ |acc| ≤ 2^20`), ADR-0002 tariff invariance, `CapPoset` algebra, and `bilisa64` non-truncating bounds.
+- `BusIrqRefinement.lean` — Unbounded stuttering refinement + `k + 1`-step zeroize termination proving an async Poll/IRQ host-bus contract refines the synchronous `DEVICE.md` contract.
+
+## Verify
+
+```bash
+lake build
+```

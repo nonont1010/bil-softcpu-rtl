@@ -1,0 +1,9 @@
+name = "bil-softcpu-rtl-formal"
+version = "0.1.0"
+defaultTargets = ["RtlOptProofs", "BusIrqRefinement"]
+
+[[lean_lib]]
+name = "RtlOptProofs"
+
+[[lean_lib]]
+name = "BusIrqRefinement"

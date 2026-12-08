@@ -22,3 +22,4 @@ __pycache__/
 sim/build-litex-vex/
 sim/build-mmio/
 sim/build-bilisa-mmio/
+**/.lake/
