@@ -118,6 +118,11 @@ harness). The sweep fails if the array's block schedule is mis-indexed.
 - [x] ECP5 nextpnr fit path (`bilisa-ecp5`) — unconstrained; no board claim
 - [~] Weight-stationary XL array — **sim only** (`XL_ARRAY=1`, 4×4, parity + sweep green);
   synth default `XL_ARRAY=0`; not yet synthesized/measured, no wall-clock speedup claim
+- [~] Banked BRAM `16×16×64` tile storage (`rtl/bil_bilisa_xl_bram.sv`) — standalone sv2v/ECP5
+  DP16KD-inferable module (8 DP16KD @ `2×2` PE, 24 DP16KD @ `4×4` PE, 0 tile storage flops);
+  proved alias-free and bit-exact with `scalarPulse` in `formal/lean/RtlOptProofs/XlBramTile.lean`
+  (9 theorems, 0 `sorry`) and cross-checked on 38/38 shapes incl. `16×16×64`; not yet wired into
+  `bil_bilisa_core.sv` or synthesized on ECP5.
 - [ ] Physical board bring-up — **not started**
 - [~] LiteX host bus — **partial / sim only**: registered-request CSR bridge + Verilator parity
   (`bilisa-bridge-parity`); Wishbone slave adapter (`bil_bilisa_wb`) + Verilator parity
