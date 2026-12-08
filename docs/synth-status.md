@@ -45,7 +45,7 @@ Yosys cell counts before P&R: 5874 `SB_LUT4`, ~3100 flops, 1468 `SB_CARRY`, 20 `
 
 | Module | LUT4 | Flops | Notes |
 |--------|------|-------|-------|
-| `bil_sha256` | 2138 | ~1620 | 64 B block buffer + 16-word window + `h`/`v` state as flops |
+| `bil_sha256` | 2138 | ~1620 | Pre-refactor baseline (had separate 64 B `blk_q` + 16-word `win_q`). `rtl/bil_sha256.sv` now packs incoming bytes directly into `win_q[0:15]` (zero `blk_q`, -512 flops & -64:4 mux; proved bit-exact in `formal/lean/RtlOptProofs/Sha256ZeroBlk.lean`, pending Verilator `parity-gate` + HX8K Yosys/nextpnr re-measurement). |
 | `bil_softcpu_mmio` | 2684 | ~1160 | header file, two 256-bit digests, 64-bit cycles, wide counters |
 | `bil_softisa_core` | 789 | ~256 | 64-bit cycle counter + compare |
 | `bil_softcpu_top` | 304 | 66 | RAM + out-buffer BRAMs |
