@@ -151,8 +151,10 @@ BI_BUILD  ?= $(ROOT)/sim/build-bilisa
 BI_PAGES  ?= 16
 BI_OUT    ?= 4096
 # XL_ARRAY=1 (default for sim): weight-stationary PE array; 0 = legacy scalar tile.
+# XL_BRAM=1 : banked sync-read DP16KD tile storage (bil_bilisa_xl_bram; implies XL_ARRAY).
 # Architectural BKART2 cycles/digests are identical either way (ADR-0002).
 XL_ARRAY  ?= 1
+XL_BRAM   ?= 0
 BI_TOP    := bil_bilisa_top
 BI_EXE    := $(BI_BUILD)/V$(BI_TOP)
 BI_VECDIR := $(TB)/bilisa_vectors
@@ -160,6 +162,7 @@ BI_SRCS   := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
 	$(RTL)/bil_bilisa_xl_array.sv \
+	$(RTL)/bil_bilisa_xl_bram.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv
@@ -169,7 +172,7 @@ $(BI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp | check-verilator
 	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
-	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) -GXL_BRAM=$(XL_BRAM) \
 	  -Mdir $(BI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS -std=c++17 \
@@ -180,6 +183,12 @@ bilisa-smoke: $(BI_EXE)
 
 bilisa-parity: $(BI_EXE) $(wildcard $(BI_VECDIR)/*)
 	$(BI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES)
+
+bilisa-parity-bram:
+	$(MAKE) bilisa-parity XL_ARRAY=1 XL_BRAM=1 BI_BUILD=$(ROOT)/sim/build-bilisa-bram
+
+bilisa-xl-sweep-bram:
+	$(MAKE) bilisa-xl-sweep XL_ARRAY=1 XL_BRAM=1 BI_BUILD=$(ROOT)/sim/build-bilisa-bram
 
 # ---- BilISA per-retire lockstep vs the bilkrnl C oracle (read-only link) ----------------
 # Same RTL + same TB source as bilisa-parity, built with -DBIL_LOCKSTEP and linked against
@@ -204,7 +213,7 @@ $(DPI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp $(DPI_ORACLE) | check-verilator
 	$(VERILATOR) --cc --exe --build -Wall -Wno-fatal \
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
-	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) \
+	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) -GXL_BRAM=$(XL_BRAM) \
 	  -Mdir $(DPI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS "-std=c++17 -DBIL_LOCKSTEP -I$(ORACLE_DIR)" \

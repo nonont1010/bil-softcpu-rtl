@@ -30,7 +30,10 @@ module bil_bilisa_core #(
     // XL_ARRAY=0: legacy scalar tile (all M*N MACs of a pulse in one clock; synth default).
     // XL_ARRAY=1: weight-stationary XL_PE_R x XL_PE_C array (bil_bilisa_xl_array) sweeps the
     //             tile in blocks; wall-clock only -- architectural cycles/state/out identical.
+    // XL_BRAM=1 : back A/B/Acc tiles with banked sync-read BRAMs (bil_bilisa_xl_bram) instead
+    //             of flop arrays (~24.5k flops -> 8..24 DP16KD at 16x16x64); implies XL_ARRAY.
     parameter int XL_ARRAY = 0,
+    parameter int XL_BRAM  = 0,
     parameter int XL_PE_R  = 4,
     parameter int XL_PE_C  = 4
 ) (
@@ -110,12 +113,15 @@ module bil_bilisa_core #(
   localparam logic [6:0] XL_PULSE_MAC     = 7'h44;
   localparam logic [6:0] XL_STORE_SLICE_C = 7'h46;
 
-  localparam int XL_A_MAX   = XL_M_MAX * XL_K_MAX;
-  localparam int XL_B_MAX   = XL_N_MAX * XL_K_MAX;
-  localparam int XL_ACC_MAX = XL_M_MAX * XL_N_MAX;
-  localparam int XL_A_AW    = $clog2(XL_A_MAX);
-  localparam int XL_B_AW    = $clog2(XL_B_MAX);
-  localparam int XL_ACC_AW  = $clog2(XL_ACC_MAX);
+  localparam int XL_A_MAX     = XL_M_MAX * XL_K_MAX;
+  localparam int XL_B_MAX     = XL_N_MAX * XL_K_MAX;
+  localparam int XL_ACC_MAX   = XL_M_MAX * XL_N_MAX;
+  localparam int XL_A_AW      = $clog2(XL_A_MAX);
+  localparam int XL_B_AW      = $clog2(XL_B_MAX);
+  localparam int XL_ACC_AW    = $clog2(XL_ACC_MAX);
+  localparam int USE_XL_ARRAY = (XL_ARRAY != 0) || (XL_BRAM != 0);
+  localparam int XL_MB_MAX    = (XL_M_MAX + XL_PE_R - 1) / XL_PE_R;
+  localparam int XL_NB_MAX    = (XL_N_MAX + XL_PE_C - 1) / XL_PE_C;
 
   localparam logic [31:0] XL_OPERAND_S8S8S32 = 32'd1;
   localparam logic [63:0] XL_INGEST_BEAT = 64'd4;
@@ -124,7 +130,7 @@ module bil_bilisa_core #(
 
   typedef enum logic [3:0] {
     C_IDLE, C_IF, C_EX, C_LD, C_COPY, C_DONE,
-    C_XL_DESC, C_XL_INGEST, C_XL_STORE, C_XL_PULSE
+    C_XL_DESC, C_XL_CLEAR, C_XL_INGEST, C_XL_STORE, C_XL_PULSE
   } cst_e;
 
   cst_e        cst_q;
@@ -151,17 +157,25 @@ module bil_bilisa_core #(
   logic [1:0]  xl_di_q;
   logic [31:0] xl_w0_q, xl_w1_q, xl_w2_q;
   logic [31:0] xl_i_q, xl_base_q, xl_stride_q, xl_count_q;
+  logic [15:0] xl_si_q, xl_sj_q; // (row, col) counters for XL_BRAM C_XL_STORE (no divider)
   logic [31:0] xl_hold_insn_q; // insn word for IllegalInsn payload after leaving C_EX
   logic [31:0] insn_q;
   logic [31:0] ld_addr_q;
   logic        phase_q; // 0=present addr, 1=consume rd_data (COPY / XL beats)
 
+  // Banked BRAM readout wire (driven by g_xl_bram when XL_BRAM != 0).
+  logic signed [31:0] xb_store_rdata;
+
   // Muxed read for STORE (avoid bare unpacked-array sensitivity after sv2v/Yosys).
   logic signed [31:0] t_acc_rdata;
   always_comb begin
-    t_acc_rdata = t_acc_q[0];
-    for (int i = 1; i < XL_ACC_MAX; i++)
-      if (XL_ACC_AW'(i) == xl_i_q[XL_ACC_AW-1:0]) t_acc_rdata = t_acc_q[i];
+    if (XL_BRAM != 0) begin
+      t_acc_rdata = xb_store_rdata;
+    end else begin
+      t_acc_rdata = t_acc_q[0];
+      for (int i = 1; i < XL_ACC_MAX; i++)
+        if (XL_ACC_AW'(i) == xl_i_q[XL_ACC_AW-1:0]) t_acc_rdata = t_acc_q[i];
+    end
   end
 
   assign pc_o         = pc_q;
@@ -335,7 +349,7 @@ module bil_bilisa_core #(
         m_note = 1'b1;
         if (!mem_ok) begin
           ev_fault = 1'b1; ev_fkind = F_MEM_OOB;
-        end else begin
+        end else if (XL_BRAM == 0 || phase_q) begin
           xl_store_step = 1'b1;
           st_en = 1'b1;
           wr_en_o = 1'b1;
@@ -608,22 +622,57 @@ module bil_bilisa_core #(
   logic unused_ok;
   assign unused_ok = &{1'b0, out_bytes, cyc_exceed};
 
-  // ---- XL weight-stationary array (physical schedule of ONE architectural pulse) ----
-  // Block sweep for nb in N-blocks: load weights (1 clk), then mb in M-blocks (1 clk each).
+  // ---- XL banked BRAM tile storage (XL_BRAM=1) + weight-stationary array ----
+  // Block sweep for nb in N-blocks: load weights, then mb in M-blocks.
+  // When XL_BRAM=1, each load/MAC block uses 2 clocks (phase_q 0=RD, 1=WB/latch)
+  // against banked sync-read DP16KD BRAMs (bil_bilisa_xl_bram).
   // Cycles are NOT charged here: chg_n = 1 + ceil(M*N/XL_PE_LANES) was taken in C_EX.
   logic [15:0] xp_nb_q, xp_mb_q;
-  logic        xp_ld_q;       // 1 = next clock loads stationary weights for column block nb
+  logic        xp_ld_q;       // 1 = loading stationary weights for column block nb
   logic        xp_last_mb, xp_last_nb;
   logic [XL_PE_C*8-1:0]               xa_w;
   logic [XL_PE_R*8-1:0]               xa_a;
   logic [XL_PE_R*XL_PE_C*32-1:0]      xa_psum_i, xa_psum_o;
+
+  logic [XL_PE_R*8-1:0]               xb_a_blk_rdata;
+  logic [XL_PE_C*8-1:0]               xb_b_blk_rdata;
+  logic [XL_PE_R*XL_PE_C*32-1:0]      xb_acc_blk_rdata;
+  logic                               xb_acc_we;
+  logic [XL_PE_R*XL_PE_C-1:0]         xb_acc_mask;
+  logic [XL_PE_R*XL_PE_C*32-1:0]      xb_acc_wdata;
 
   assign xp_last_mb = ((int'(xp_mb_q) + 1) * XL_PE_R >= int'(t_m_q));
   assign xp_last_nb = ((int'(xp_nb_q) + 1) * XL_PE_C >= int'(t_n_q));
 
   always_comb begin
     xa_w = '0; xa_a = '0; xa_psum_i = '0;
-    if (XL_ARRAY != 0) begin
+    xb_acc_we = 1'b0; xb_acc_mask = '0; xb_acc_wdata = '0;
+    if (XL_BRAM != 0) begin
+      for (int c = 0; c < XL_PE_C; c++) begin
+        if (int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
+          xa_w[c*8 +: 8] = xb_b_blk_rdata[c*8 +: 8];
+      end
+      for (int r = 0; r < XL_PE_R; r++) begin
+        if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q))
+          xa_a[r*8 +: 8] = xb_a_blk_rdata[r*8 +: 8];
+        for (int c = 0; c < XL_PE_C; c++) begin
+          if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q) &&
+              int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q)) begin
+            xa_psum_i[(r*XL_PE_C + c)*32 +: 32] =
+                xb_acc_blk_rdata[(r*XL_PE_C + c)*32 +: 32];
+            xb_acc_mask[r*XL_PE_C + c] = 1'b1;
+          end
+        end
+      end
+      if (cst_q == C_XL_CLEAR) begin
+        xb_acc_we    = 1'b1;
+        xb_acc_mask  = {XL_PE_R*XL_PE_C{1'b1}};
+        xb_acc_wdata = '0;
+      end else if (cst_q == C_XL_PULSE && !xp_ld_q && phase_q) begin
+        xb_acc_we    = 1'b1;
+        xb_acc_wdata = xa_psum_o;
+      end
+    end else if (XL_ARRAY != 0) begin
       for (int c = 0; c < XL_PE_C; c++) begin
         if (int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
           xa_w[c*8 +: 8] = t_b_q[(int'(xp_nb_q) * XL_PE_C + c) * int'(t_k_q) + int'(t_kctr_q)];
@@ -643,10 +692,50 @@ module bil_bilisa_core #(
   end
 
   generate
-    if (XL_ARRAY != 0) begin : g_xl_array
+    if (XL_BRAM != 0) begin : g_xl_bram
+      bil_bilisa_xl_bram #(
+          .M_MAX(XL_M_MAX), .N_MAX(XL_N_MAX), .K_MAX(XL_K_MAX),
+          .PE_R(XL_PE_R), .PE_C(XL_PE_C)
+      ) u_xl_bram (
+          .clk(clk),
+          .a_we_i((cst_q == C_XL_INGEST) && !ev_fault && phase_q && xl_ingest_step && (xl_op_q == 3'd1)),
+          .a_wi_i(t_rows_q),
+          .a_wk_i(xl_i_q[15:0]),
+          .a_wdata_i($signed(rd_data_i[7:0])),
+          .b_we_i((cst_q == C_XL_INGEST) && !ev_fault && phase_q && xl_ingest_step && (xl_op_q == 3'd2)),
+          .b_wj_i(t_cols_q),
+          .b_wk_i(xl_i_q[15:0]),
+          .b_wdata_i($signed(rd_data_i[7:0])),
+          .rd_mb_i(xp_mb_q),
+          .rd_nb_i(xp_nb_q),
+          .rd_k_i(t_kctr_q),
+          .a_blk_rdata_o(xb_a_blk_rdata),
+          .b_blk_rdata_o(xb_b_blk_rdata),
+          .acc_blk_rdata_o(xb_acc_blk_rdata),
+          .acc_blk_we_i(xb_acc_we),
+          .acc_blk_mask_i(xb_acc_mask),
+          .wb_mb_i(xp_mb_q),
+          .wb_nb_i(xp_nb_q),
+          .acc_blk_wdata_i(xb_acc_wdata),
+          .store_rd_en_i((cst_q == C_XL_STORE) && !phase_q),
+          .store_i_i(xl_si_q),
+          .store_j_i(xl_sj_q),
+          .store_rdata_o(xb_store_rdata)
+      );
+    end else begin : g_no_xl_bram
+      assign xb_a_blk_rdata   = '0;
+      assign xb_b_blk_rdata   = '0;
+      assign xb_acc_blk_rdata = '0;
+      assign xb_store_rdata   = 32'sd0;
+    end
+  endgenerate
+
+  generate
+    if (USE_XL_ARRAY != 0) begin : g_xl_array
       bil_bilisa_xl_array #(.PE_R(XL_PE_R), .PE_C(XL_PE_C)) u_xl_array (
           .clk(clk), .rst_n(rst_n),
-          .w_load_i((cst_q == C_XL_PULSE) && xp_ld_q), .w_i(xa_w),
+          .w_load_i((cst_q == C_XL_PULSE) && xp_ld_q && ((XL_BRAM == 0) || phase_q)),
+          .w_i(xa_w),
           .a_i(xa_a), .psum_i(xa_psum_i), .psum_o(xa_psum_o)
       );
     end else begin : g_no_xl_array
@@ -664,12 +753,15 @@ module bil_bilisa_core #(
       t_cfg_q <= 1'b0;
       t_m_q <= '0; t_n_q <= '0; t_k_q <= '0;
       t_rows_q <= '0; t_cols_q <= '0; t_kctr_q <= '0;
-      for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
-      for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
-      for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+      if (XL_BRAM == 0) begin
+        for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
+        for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
+        for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+      end
       xl_op_q <= '0; xl_desc_q <= '0; xl_di_q <= '0;
       xl_w0_q <= '0; xl_w1_q <= '0; xl_w2_q <= '0;
       xl_i_q <= '0; xl_base_q <= '0; xl_stride_q <= '0; xl_count_q <= '0;
+      xl_si_q <= '0; xl_sj_q <= '0;
       xl_hold_insn_q <= '0;
       xp_nb_q <= '0; xp_mb_q <= '0; xp_ld_q <= 1'b0;
       insn_q <= '0; ld_addr_q <= '0; phase_q <= 1'b0;
@@ -682,12 +774,15 @@ module bil_bilisa_core #(
       t_cfg_q <= 1'b0;
       t_m_q <= '0; t_n_q <= '0; t_k_q <= '0;
       t_rows_q <= '0; t_cols_q <= '0; t_kctr_q <= '0;
-      for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
-      for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
-      for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+      if (XL_BRAM == 0) begin
+        for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
+        for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
+        for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+      end
       xl_op_q <= '0; xl_desc_q <= '0; xl_di_q <= '0;
       xl_w0_q <= '0; xl_w1_q <= '0; xl_w2_q <= '0;
       xl_i_q <= '0; xl_base_q <= '0; xl_stride_q <= '0; xl_count_q <= '0;
+      xl_si_q <= '0; xl_sj_q <= '0;
       xl_hold_insn_q <= '0;
       xp_nb_q <= '0; xp_mb_q <= '0; xp_ld_q <= 1'b0;
       insn_q <= '0; ld_addr_q <= '0; phase_q <= 1'b0;
@@ -726,11 +821,12 @@ module bil_bilisa_core #(
             cst_q          <= C_XL_DESC;
           end else if (go_xl_pulse) begin
             pc_q <= next_pc;
-            if (XL_ARRAY != 0) begin
+            if (USE_XL_ARRAY != 0) begin
               // Physical schedule only; t_kctr_q advances when the sweep completes.
               xp_nb_q <= 16'd0;
               xp_mb_q <= 16'd0;
               xp_ld_q <= 1'b1;
+              phase_q <= 1'b0;
               cst_q   <= C_XL_PULSE;
             end else begin
               for (int mi = 0; mi < XL_M_MAX; mi++) begin
@@ -783,29 +879,69 @@ module bil_bilisa_core #(
         end
 
         C_XL_PULSE: begin
-          if (xp_ld_q) begin
-            xp_ld_q <= 1'b0; // weights latch this clock (w_load_i)
-          end else begin
-            for (int r = 0; r < XL_PE_R; r++) begin
-              for (int c = 0; c < XL_PE_C; c++) begin
-                if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q) &&
-                    int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
-                  t_acc_q[(int'(xp_mb_q) * XL_PE_R + r) * int'(t_n_q) +
-                          int'(xp_nb_q) * XL_PE_C + c] <=
-                      xa_psum_o[(r*XL_PE_C + c)*32 +: 32];
+          if (XL_BRAM != 0) begin
+            if (!phase_q) begin
+              phase_q <= 1'b1; // 1-cycle sync BRAM read (B-BRAM or A/Acc-BRAM)
+            end else if (xp_ld_q) begin
+              xp_ld_q <= 1'b0; // weights latched into u_xl_array this clock
+              phase_q <= 1'b0;
+            end else begin
+              // u_xl_bram writes back masked xa_psum_o this clock (xb_acc_we = 1)
+              phase_q <= 1'b0;
+              if (!xp_last_mb) begin
+                xp_mb_q <= xp_mb_q + 16'd1;
+              end else begin
+                xp_mb_q <= 16'd0;
+                if (!xp_last_nb) begin
+                  xp_nb_q <= xp_nb_q + 16'd1;
+                  xp_ld_q <= 1'b1;
+                end else begin
+                  t_kctr_q <= t_kctr_q + 16'd1;
+                  cst_q    <= C_IF;
+                end
               end
             end
-            if (!xp_last_mb) begin
+          end else begin
+            if (xp_ld_q) begin
+              xp_ld_q <= 1'b0; // weights latch this clock (w_load_i)
+            end else begin
+              for (int r = 0; r < XL_PE_R; r++) begin
+                for (int c = 0; c < XL_PE_C; c++) begin
+                  if (int'(xp_mb_q) * XL_PE_R + r < int'(t_m_q) &&
+                      int'(xp_nb_q) * XL_PE_C + c < int'(t_n_q))
+                    t_acc_q[(int'(xp_mb_q) * XL_PE_R + r) * int'(t_n_q) +
+                            int'(xp_nb_q) * XL_PE_C + c] <=
+                        xa_psum_o[(r*XL_PE_C + c)*32 +: 32];
+                end
+              end
+              if (!xp_last_mb) begin
+                xp_mb_q <= xp_mb_q + 16'd1;
+              end else begin
+                xp_mb_q <= 16'd0;
+                if (!xp_last_nb) begin
+                  xp_nb_q <= xp_nb_q + 16'd1;
+                  xp_ld_q <= 1'b1;
+                end else begin
+                  t_kctr_q <= t_kctr_q + 16'd1;
+                  cst_q    <= C_IF;
+                end
+              end
+            end
+          end
+        end
+
+        // Banked Acc-BRAM zero sweep on sys.cfg_tile (XL_BRAM=1 only: MB_MAX * NB_MAX clocks).
+        C_XL_CLEAR: begin
+          if (int'(xp_nb_q) + 1 < XL_NB_MAX) begin
+            xp_nb_q <= xp_nb_q + 16'd1;
+          end else begin
+            xp_nb_q <= 16'd0;
+            if (int'(xp_mb_q) + 1 < XL_MB_MAX) begin
               xp_mb_q <= xp_mb_q + 16'd1;
             end else begin
               xp_mb_q <= 16'd0;
-              if (!xp_last_nb) begin
-                xp_nb_q <= xp_nb_q + 16'd1;
-                xp_ld_q <= 1'b1;
-              end else begin
-                t_kctr_q <= t_kctr_q + 16'd1;
-                cst_q    <= C_IF;
-              end
+              pc_q    <= next_pc;
+              cst_q   <= C_IF;
             end
           end
         end
@@ -841,11 +977,17 @@ module bil_bilisa_core #(
                   t_rows_q <= '0;
                   t_cols_q <= '0;
                   t_kctr_q <= '0;
-                  for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
-                  for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
-                  for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
-                  pc_q  <= next_pc;
-                  cst_q <= C_IF;
+                  if (XL_BRAM != 0) begin
+                    xp_mb_q <= 16'd0;
+                    xp_nb_q <= 16'd0;
+                    cst_q   <= C_XL_CLEAR;
+                  end else begin
+                    for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
+                    for (int i = 0; i < XL_B_MAX; i++) t_b_q[i] <= '0;
+                    for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
+                    pc_q  <= next_pc;
+                    cst_q <= C_IF;
+                  end
                 end
               end else if (xl_op_q == 3'd1 || xl_op_q == 3'd2) begin
                 if (!d_load_ok) begin
@@ -872,6 +1014,9 @@ module bil_bilisa_core #(
                   xl_stride_q <= (d_w2 == 32'd0) ? 32'd4 : d_w2;
                   xl_count_q  <= d_count;
                   xl_i_q      <= 32'd0;
+                  xl_si_q     <= 16'd0;
+                  xl_sj_q     <= 16'd0;
+                  phase_q     <= 1'b0;
                   cst_q       <= C_XL_STORE;
                 end
               end
@@ -889,10 +1034,12 @@ module bil_bilisa_core #(
             phase_q <= 1'b1;
           end else if (xl_ingest_step) begin
             phase_q <= 1'b0;
-            if (xl_op_q == 3'd1)
-              t_a_q[xl_stage_idx[XL_A_AW-1:0]] <= $signed(rd_data_i[7:0]);
-            else
-              t_b_q[xl_stage_idx[XL_B_AW-1:0]] <= $signed(rd_data_i[7:0]);
+            if (XL_BRAM == 0) begin
+              if (xl_op_q == 3'd1)
+                t_a_q[xl_stage_idx[XL_A_AW-1:0]] <= $signed(rd_data_i[7:0]);
+              else
+                t_b_q[xl_stage_idx[XL_B_AW-1:0]] <= $signed(rd_data_i[7:0]);
+            end
             if (xl_i_q + 32'd1 >= xl_count_q) begin
               if (xl_op_q == 3'd1) t_rows_q <= t_rows_q + 16'd1;
               else                t_cols_q <= t_cols_q + 16'd1;
@@ -910,12 +1057,21 @@ module bil_bilisa_core #(
             exit_q  <= 2'd2;
             fkind_q <= ev_fkind;
             fpay_q  <= 32'h0;
+          end else if ((XL_BRAM != 0) && !phase_q) begin
+            phase_q <= 1'b1; // 1-cycle sync read from u_xl_bram
           end else if (xl_store_step) begin
+            phase_q <= 1'b0;
             if (xl_i_q + 32'd1 >= xl_count_q) begin
               pc_q  <= next_pc;
               cst_q <= C_IF;
             end else begin
               xl_i_q <= xl_i_q + 32'd1;
+              if (xl_sj_q + 16'd1 < t_n_q) begin
+                xl_sj_q <= xl_sj_q + 16'd1;
+              end else begin
+                xl_sj_q <= 16'd0;
+                xl_si_q <= xl_si_q + 16'd1;
+              end
             end
           end
         end
