@@ -3,7 +3,8 @@
 //
 // Streaming byte-oriented SHA-256 (FIPS 180-4). One compression round per
 // clock (64 rounds + 1 fold cycle per 64-byte block). Padding is generated
-// internally on `last_i`. Soft RTL, not tuned for area/timing (1D phase A).
+// internally on `last_i`. Bytes pack directly into `win_q[0:15]` (no separate
+// `blk_q[0:63]`; proved bit-exact in `formal/lean/RtlOptProofs/Sha256ZeroBlk.lean`).
 //
 // Protocol:
 //   init_i        1-cycle pulse: reset hash state (any time)
@@ -116,12 +117,11 @@ module bil_sha256 (
   logic [2:0]  pidx_q;       // length-byte index in PH_LEN
   logic        padding_q;    // finalizing (padding mode)
   logic        lastblk_q;    // current compression is the final block
-  logic [7:0]  blk_q [0:63];
   logic [5:0]  cnt_q;
   logic [63:0] len_q;        // message length in bytes
   logic [31:0] h_q [0:7];
   logic [31:0] v_q [0:7];    // working vars a..h
-  logic [31:0] win_q [0:15]; // message schedule window W[t-16..t-1]
+  logic [31:0] win_q [0:15]; // unified block-ingest + message schedule window W[t-16..t-1]
   logic [6:0]  rnd_q;
 
   assign ready_o = (st_q == S_IDLE);
@@ -133,18 +133,16 @@ module bil_sha256 (
   endfunction
 
   // Round datapath (combinational)
-  logic [5:0]  wi;
-  logic [31:0] w_blk;
   logic [31:0] wt;
   logic [31:0] ss0, ss1, bs0, bs1, chv, majv, t1, t2;
   logic [63:0] len_bits;
   logic [7:0]  pad_byte;
 
-  assign wi    = {rnd_q[3:0], 2'b00};
-  assign w_blk = {blk_q[wi], blk_q[wi + 6'd1], blk_q[wi + 6'd2], blk_q[wi + 6'd3]};
   assign ss0   = rotr(win_q[1], 7) ^ rotr(win_q[1], 18) ^ (win_q[1] >> 3);
   assign ss1   = rotr(win_q[14], 17) ^ rotr(win_q[14], 19) ^ (win_q[14] >> 10);
-  assign wt    = (rnd_q < 7'd16) ? w_blk : (ss1 + win_q[9] + ss0 + win_q[0]);
+  // Rounds 0..15 read W[r] from win_q[0] and rotate win_q circularly; after 16
+  // rotations win_q[0..15] holds W[0..15] identically to the blk_q design.
+  assign wt    = (rnd_q < 7'd16) ? win_q[0] : (ss1 + win_q[9] + ss0 + win_q[0]);
   assign bs1   = rotr(v_q[4], 6) ^ rotr(v_q[4], 11) ^ rotr(v_q[4], 25);
   assign bs0   = rotr(v_q[0], 2) ^ rotr(v_q[0], 13) ^ rotr(v_q[0], 22);
   assign chv   = (v_q[4] & v_q[5]) ^ (~v_q[4] & v_q[6]);
@@ -190,7 +188,12 @@ module bil_sha256 (
       unique case (st_q)
         S_IDLE: begin
           if (data_valid_i) begin
-            blk_q[cnt_q] <= data_i;
+            if (cnt_q[1:0] == 2'd0) begin
+              for (int i = 0; i < 15; i++) win_q[i] <= win_q[i + 1];
+              win_q[15] <= {24'h0, data_i};
+            end else begin
+              win_q[15] <= {win_q[15][23:0], data_i};
+            end
             cnt_q        <= cnt_q + 6'd1;
             len_q        <= len_q + 64'd1;
             if (cnt_q == 6'd63) begin
@@ -207,7 +210,12 @@ module bil_sha256 (
         end
 
         S_PAD: begin
-          blk_q[cnt_q] <= pad_byte;
+          if (cnt_q[1:0] == 2'd0) begin
+            for (int i = 0; i < 15; i++) win_q[i] <= win_q[i + 1];
+            win_q[15] <= {24'h0, pad_byte};
+          end else begin
+            win_q[15] <= {win_q[15][23:0], pad_byte};
+          end
           cnt_q        <= cnt_q + 6'd1;
           unique case (ph_q)
             PH_80: begin
