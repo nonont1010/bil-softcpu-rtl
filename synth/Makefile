@@ -39,6 +39,10 @@ OUT_DEPTH ?= 2048
 XL_M_MAX  ?= 16
 XL_N_MAX  ?= 16
 XL_K_MAX  ?= 64
+XL_ARRAY  ?= 0
+XL_BRAM   ?= 0
+XL_PE_R   ?= 4
+XL_PE_C   ?= 4
 
 # nextpnr-ice40 target. 12 MHz = the HX8K-breakout oscillator; the clock is
 # only a P&R timing goal, the achieved Fmax is printed in the report.
@@ -70,6 +74,7 @@ SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
 	$(RTL)/bil_bilisa_xl_array.sv \
+	$(RTL)/bil_bilisa_xl_bram.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv
@@ -79,6 +84,8 @@ else ifeq ($(TOP),bil_bilisa_req_bridge)
 SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
+	$(RTL)/bil_bilisa_xl_array.sv \
+	$(RTL)/bil_bilisa_xl_bram.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv \
@@ -90,6 +97,7 @@ SV_SRCS := \
 	$(RTL)/bil_sha256.sv \
 	$(RTL)/bil_bilisa_acct.sv \
 	$(RTL)/bil_bilisa_xl_array.sv \
+	$(RTL)/bil_bilisa_xl_bram.sv \
 	$(RTL)/bil_bilisa_core.sv \
 	$(RTL)/bil_bilisa_mem.sv \
 	$(RTL)/bil_bilisa_top.sv \
@@ -112,9 +120,10 @@ CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
 	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
 else ifeq ($(TOP),bil_bilisa_fpga_top)
-CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)
+CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)-a$(XL_ARRAY)-b$(XL_BRAM)-pe$(XL_PE_R)x$(XL_PE_C)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
-	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
+	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX) \
+	-set XL_ARRAY $(XL_ARRAY) -set XL_BRAM $(XL_BRAM) -set XL_PE_R $(XL_PE_R) -set XL_PE_C $(XL_PE_C)
 else
 CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH)
@@ -156,6 +165,13 @@ bilisa-ecp5:
 
 bilisa-ecp5-synth:
 	$(MAKE) ecp5-synth TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=2 XL_N_MAX=2 XL_K_MAX=8
+
+# Full architectural 16x16x64 XL_SYS on ECP5 using banked DP16KD BRAMs + 2x2 PE DSPs (XL_BRAM=1).
+bilisa-ecp5-bram:
+	$(MAKE) ecp5-pnr TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=16 XL_N_MAX=16 XL_K_MAX=64 XL_ARRAY=1 XL_BRAM=1 XL_PE_R=2 XL_PE_C=2
+
+bilisa-ecp5-bram-synth:
+	$(MAKE) ecp5-synth TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=16 XL_N_MAX=16 XL_K_MAX=64 XL_ARRAY=1 XL_BRAM=1 XL_PE_R=2 XL_PE_C=2
 
 check-tools:
 	@missing=""; for t in sv2v yosys nextpnr-ice40; do \
