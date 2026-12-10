@@ -75,7 +75,7 @@ VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
-.PHONY: wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic litex-vex-chamber
+.PHONY: litex-shim wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic litex-vex-chamber
 .PHONY: mmio-server bilisa-mmio-server
 .PHONY: smoke parity parity-small parity-all parity-gate bridge-smoke bridge-parity
 .PHONY: all clean check-verilator vectors vectors-check
@@ -382,6 +382,13 @@ LX_VFLAGS    := --cc --exe --build -Wall -Wno-fatal -Wno-COMBDLY -CFLAGS -std=c+
 
 $(LX_GENV): $(ROOT)/soc/litex_bil_sim.py $(ROOT)/soc/bil_litex.py
 	$(LITEX_PYTHON) $(ROOT)/soc/litex_bil_sim.py --build-dir $(LX_GEN)
+
+# litex_server shim self-test (tools/litex_mmio_shim.py): Verilator MMIO server behind LiteX's real
+# RemoteServer, shim on LiteX's real RemoteClient. Sim only; a board runs the same shim unchanged.
+litex-shim: mmio-server
+	@if ! $(LITEX_PYTHON) -c 'import litex' >/dev/null 2>&1; then \
+	  echo "litex-shim: SKIP - litex not importable by '$(LITEX_PYTHON)' (see litex-sim)"; exit 0; fi; \
+	$(LITEX_PYTHON) $(ROOT)/tools/test_litex_shim.py $(ROOT)/sim/build-mmio/Vtb_wb_top
 
 litex-sim:
 	@if ! $(LITEX_PYTHON) -c 'import litex, migen' >/dev/null 2>&1; then \
