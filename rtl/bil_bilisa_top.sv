@@ -342,6 +342,21 @@ module bil_bilisa_top #(
       if (d[p] && lowest_dirty == 8'hFF) lowest_dirty = 8'(p);
   endfunction
 
+  // Bytes from 0 up to the end of the highest page that may still hold data.
+  function automatic logic [31:0] dirty_extent(input logic [MAX_PAGES-1:0] d);
+    dirty_extent = 32'h0;
+    for (int p = 0; p < MAX_PAGES; p++)
+      if (d[p]) dirty_extent = 32'(p + 1) << 12;
+  endfunction
+
+  function automatic logic [31:0] max32(input logic [31:0] a, input logic [31:0] b);
+    max32 = (a > b) ? a : b;
+  endfunction
+
+  function automatic logic [31:0] min32(input logic [31:0] a, input logic [31:0] b);
+    min32 = (a < b) ? a : b;
+  endfunction
+
   always_comb begin
     clr_mem_we = 1'b0;
     clr_out_we = 1'b0;
@@ -354,7 +369,7 @@ module bil_bilisa_top #(
       if (!clr_out_phase_q) begin
         if (zeroizing_q) begin
           clr_addr   = {12'h0, zpage_q, clr_cnt_q[11:0]};
-          clr_mem_we = (clr_cnt_q < 32'd4096) && (zpage_q != 8'hFF);
+          clr_mem_we = (clr_cnt_q < 32'd4096) && (zdirty_q != '0);
         end else begin
           clr_addr   = clr_cnt_q;
           clr_mem_we = (clr_cnt_q < zmem_q);
@@ -402,8 +417,7 @@ module bil_bilisa_top #(
         code_digest_q <= '0; out_digest_q <= '0; art_digest_q <= '0;
         zeroizing_q <= 1'b0; zfail_q <= 1'b0; zero_verified_q <= 1'b0;
         clr_out_phase_q <= 1'b0;
-        zmem_q <= 32'(max_pages_i) << 12;
-        dirty_clr_all_q <= 1'b1;
+        zmem_q <= max32(32'(max_pages_i) << 12, dirty_extent(dirty_bits));
         if (begin_err != 16'h0) begin
           st_q <= T_ERR;
         end else begin
@@ -416,9 +430,11 @@ module bil_bilisa_top #(
         entry_q <= '0; caps_cfg_q <= '0;
         zeroizing_q <= 1'b1; zfail_q <= 1'b0; zero_verified_q <= 1'b0;
         zdirty_q <= dirty_bits;
-        zmem_q <= core_mem_bytes;
+        // Verify the run's pages and any older dirty ones; a rejected BEGIN can leave
+        // core_mem_bytes larger than the RAM or smaller than what is dirty.
+        zmem_q <= min32(max32(core_mem_bytes, dirty_extent(dirty_bits)), 32'(MEM_BYTES));
         zpage_q <= lowest_dirty(dirty_bits);
-        clr_out_phase_q <= (lowest_dirty(dirty_bits) == 8'hFF);
+        clr_out_phase_q <= (dirty_bits == '0);
         st_q <= T_CLEAR;
       end else begin
         unique case (st_q)
@@ -438,8 +454,9 @@ module bil_bilisa_top #(
                     remain = zdirty_q;
                     remain[zpage_q] = 1'b0;
                     np = lowest_dirty(remain);
-                    if (np == 8'hFF) clr_out_phase_q <= 1'b1;
-                    else             zpage_q <= np;
+                    // Test the set, not np: page 255 shares its index with "none".
+                    if (remain == '0) clr_out_phase_q <= 1'b1;
+                    else              zpage_q <= np;
                   end
                 end else begin
                   clr_cnt_q <= clr_cnt_q + 32'd1;
@@ -448,6 +465,7 @@ module bil_bilisa_top #(
                 if (clr_cnt_q + 32'd1 >= zmem_q) begin
                   clr_cnt_q <= '0;
                   clr_out_phase_q <= 1'b1;
+                  dirty_clr_all_q <= 1'b1;
                 end else begin
                   clr_cnt_q <= clr_cnt_q + 32'd1;
                 end
