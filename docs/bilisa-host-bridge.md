@@ -70,6 +70,14 @@ Unmapped reads return 0; writes to RO/unmapped words are ignored. Digests are on
 after `STATUS.state == DONE` (code digest after `LOADED`); debug windows are for a quiescent device
 (`LOADED`/`DONE`/`IDLE`), not while `RUN`/`CLEAR`.
 
+## Scrub guarantee
+
+`BEGIN` and `zeroize` scrub every RAM page that may hold data, not only the pages of the new
+`MAX_PAGES`: dirty-page bits are cleared only after a page has been scrubbed, and reset marks all
+pages dirty because it does not clear the RAM. Checked by the `residue` cases in
+`tb/bilisa_bridge_main.cpp`. A rejected `BEGIN` scrubs nothing; the next accepted `BEGIN` or
+`zeroize` does. `XL_BRAM=1` tile storage is outside this check.
+
 ## Host sequence (mirror of `tb/bilisa_bridge_main.cpp`)
 
 ```text

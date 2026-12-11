@@ -449,6 +449,73 @@ void bridge_checks() {
   g_prev_pages = 0;
 }
 
+// No run's bytes may outlive the next BEGIN or ZEROIZE, whatever MAX_PAGES says. Each case
+// leaves a marker in the last RAM page, then takes a path that must not keep it.
+void residue_checks() {
+  const std::string n = "residue";
+  const uint32_t last = (g_ram_pages - 1) * 4096;
+  const Bytes mark = {0x53, 0x45, 0x43, 0x52, 0x45, 0x54, 0x21, 0x21};
+  Vec v;
+  v.caps = 2; v.max_cycles = 64; v.max_out = 8; v.tariff = 1;
+
+  auto begin = [&](uint32_t pages) {
+    v.pages = pages;
+    set_cfg(v);
+    wr32(A_CTRL, CTRL_BEGIN);
+    wait_state({ST_LOAD, ST_ERR});
+  };
+  auto peek = [&]() {
+    Bytes m;
+    wr32(A_DBG_MEM_ADDR, last);
+    for (size_t i = 0; i < mark.size(); ++i)
+      m.push_back(static_cast<uint8_t>(rd32(A_DBG_MEM_DATA)));
+    return m;
+  };
+  auto plant = [&]() {
+    begin(g_ram_pages);
+    Bytes img(last, 0);
+    img.insert(img.end(), mark.begin(), mark.end());
+    stream_image(img);
+    CHECK(n, peek() == mark, "marker not planted");
+  };
+  const Bytes zero(mark.size(), 0);
+  auto zeroize_clean = [&](const char* what) {
+    wr32(A_CTRL, CTRL_ZERO);
+    wait_state({ST_IDLE});
+    CHECK(n, peek() == zero, "%s: last page survives ZEROIZE", what);
+    CHECK(n, (status() >> 6) & 1, "%s: zero_verified not set", what);
+  };
+
+  plant();
+  zeroize_clean("same size");
+
+  plant();
+  begin(1);
+  CHECK(n, peek() == zero, "smaller BEGIN: previous run readable");
+  zeroize_clean("smaller BEGIN");
+
+  plant();
+  begin(g_ram_pages * 2);  // rejected: ERR, nothing loaded
+  CHECK(n, state() == ST_ERR, "oversize BEGIN accepted");
+  zeroize_clean("rejected BEGIN");
+
+  plant();
+  begin(g_ram_pages * 2);
+  begin(1);
+  CHECK(n, peek() == zero, "rejected then smaller BEGIN: previous run readable");
+
+  plant();
+  reset();
+  zeroize_clean("reset");
+
+  plant();
+  reset();
+  begin(1);
+  CHECK(n, peek() == zero, "reset then smaller BEGIN: previous run readable");
+  zeroize_clean("reset then BEGIN");
+  g_prev_pages = 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -466,6 +533,7 @@ int main(int argc, char** argv) {
   reset();
 
   bridge_checks();
+  residue_checks();
 
   if (vecdir.empty()) {
     std::printf("%s %s (%d checks, %d failed) -- smoke only; no parity claim\n", kBanner,

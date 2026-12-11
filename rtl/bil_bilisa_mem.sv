@@ -136,8 +136,9 @@ module bil_bilisa_mem #(
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
+    // Reset does not clear the RAM, so every page counts as dirty until it is scrubbed.
     if (!rst_n) begin
-      dirty_q <= '0;
+      dirty_q <= '1;
     end else if (dirty_clr_all_i) begin
       dirty_q <= '0;
     end else if (dirty_set_all_i) begin
