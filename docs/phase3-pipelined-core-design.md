@@ -1,6 +1,6 @@
 # Phase 3: Non-Speculative Pipelined Scalar Core Design (`bil_bilisa_core.sv`)
 
-**Status:** Design + Formal Burch–Dill Refinement Proof Complete  
+**Status:** RTL Implemented (`PIPE_SCALAR=1`, default `0`) + Formal Burch–Dill Refinement Proof Complete (Verilator/ECP5 runs pending on Linux tool host)  
 **Formal Proof:** [`formal/lean/RtlOptProofs/PipelinedCoreBurchDill.lean`](../formal/lean/RtlOptProofs/PipelinedCoreBurchDill.lean) (Lean 4, 0 `sorry`)  
 **Target RTL:** [`rtl/bil_bilisa_core.sv`](../rtl/bil_bilisa_core.sv)
 
@@ -65,8 +65,12 @@ Under **ADR-0002**, architectural `cycles` in `BKART2` is a pure tariff function
 
 ---
 
-## 4. Next Implementation Steps for `bil_bilisa_core.sv`
+## 4. Implementation & Verification Targets
 
-1. Gate the pipelined datapath behind `parameter int PIPE_SCALAR = 0` (preserving `PIPE_SCALAR = 0` as the existing baseline FSM for regression diffing).
-2. Add dual-port guest SRAM arbitration or dedicated `if_addr_o` / `rd_addr_o` BRAM ports (already separated on `bil_bilisa_core.sv`'s port list!).
-3. Run the per-retire lockstep testbench (`bilisa-parity`) on `PIPE_SCALAR=1` using `retire_o` to verify bit-exact parity against the C/Rust oracles across all `v2t2_*` fixtures and measure CPI + ECP5 Fmax delta.
+1. **RTL (`rtl/bil_bilisa_core.sv`):** Pipelined datapath gated behind `parameter int PIPE_SCALAR = 0` (propagated through `bil_bilisa_top.sv` and `bil_bilisa_fpga_top.sv`), preserving `PIPE_SCALAR=0` as the existing multi-cycle baseline FSM.
+2. **SMC & Zeroize Hardening:** `store_hits_if` forces a 1-cycle `C_IF` re-fetch whenever a scalar store overlaps `[pc+4, pc+8)`, and `!rst_n` / `init_i` zero all pipeline latches (`wb_*_q`, `hold_*_q`, `retire_pipe_q`).
+3. **Lockstep Harness (`tb/bilisa_main.cpp`):** `lockstep_run()` evaluates `retire_o` before sampling `trc_wr_en_o`/`trc_out_we_o` so back-to-back 1.0-CPI stores/`bil.out` instructions do not mix trace strobes across adjacent retires.
+4. **Verilator & ECP5 Targets (portable runner [`sim/run-rtl-verify.sh`](../sim/run-rtl-verify.sh)):**
+   - `make -C sim bilisa-parity-pipe bilisa-dpi-pipe` (and `*-bram` variants) for per-retire lockstep against `bil_bilisa_step()` and CPI delta measurement.
+   - `make -C synth bilisa-ecp5-pipe` (or `bilisa-ecp5-pipe-synth`) for ECP5 LUT/FF/Fmax delta.
+   - `./sim/run-rtl-verify.sh` runs the full SoftISA parity/gate/HX8K + BilISA baseline/pipelined/BRAM parity + DPI lockstep + ECP5 Yosys + Lean 4 verification suite.

@@ -17,7 +17,8 @@ module bil_bilisa_fpga_top #(
     parameter int XL_ARRAY  = 0,
     parameter int XL_BRAM   = 0,
     parameter int XL_PE_R   = 4,
-    parameter int XL_PE_C   = 4
+    parameter int XL_PE_C   = 4,
+    parameter int PIPE_SCALAR = 0
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -73,7 +74,8 @@ module bil_bilisa_fpga_top #(
       .XL_ARRAY(XL_ARRAY),
       .XL_BRAM(XL_BRAM),
       .XL_PE_R(XL_PE_R),
-      .XL_PE_C(XL_PE_C)
+      .XL_PE_C(XL_PE_C),
+      .PIPE_SCALAR(PIPE_SCALAR)
   ) u_dut (
       .clk(clk), .rst_n(rst_n),
       .tariff_i(TARIFF), .caps_i(CAPS),

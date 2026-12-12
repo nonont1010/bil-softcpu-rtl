@@ -239,14 +239,9 @@ bool lockstep_run(const Vec& v) {
 
   for (uint64_t i = 0; i < 20'000'000; ++i) {
     settle();
-    // pre-edge trace of this clock's writes (belong to the instruction in flight)
-    if (top->trc_wr_en_o) {
-      const uint32_t a = top->trc_wr_addr_o, d = top->trc_wr_data_o, be = top->trc_wr_be_o;
-      for (int k = 0; k < 4; ++k)
-        if (be & (1u << k)) mem_w.push_back({a + static_cast<uint32_t>(k), static_cast<uint8_t>(d >> (8 * k))});
-    }
-    if (top->trc_out_we_o) out_w.push_back({top->trc_out_waddr_o, top->trc_out_wdata_o});
-
+    // Check retire_o BEFORE sampling trc_* strobes: when PIPE_SCALAR=1, back-to-back
+    // 1.0-CPI stores or bil.out drive trc_* for instruction I_{k+1} on the same clock
+    // that retire_o pulses for I_k. For PIPE_SCALAR=0, trc_* is always 0 on retire_o.
     if (top->retire_o && !c_done) {
       ++retire;
       BilIsaResult r;
@@ -299,6 +294,13 @@ bool lockstep_run(const Vec& v) {
       }
       if (diverged) break;  // first divergence only; later state is meaningless
     }
+    // pre-edge trace of this clock's writes (belong to the instruction in flight)
+    if (top->trc_wr_en_o) {
+      const uint32_t a = top->trc_wr_addr_o, d = top->trc_wr_data_o, be = top->trc_wr_be_o;
+      for (int k = 0; k < 4; ++k)
+        if (be & (1u << k)) mem_w.push_back({a + static_cast<uint32_t>(k), static_cast<uint8_t>(d >> (8 * k))});
+    }
+    if (top->trc_out_we_o) out_w.push_back({top->trc_out_waddr_o, top->trc_out_wdata_o});
     if (top->state_o == ST_DONE || top->state_o == ST_ERR) break;
     tick();
   }

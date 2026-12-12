@@ -34,7 +34,8 @@ module bil_bilisa_top #(
     parameter int XL_ARRAY  = 0,
     parameter int XL_BRAM   = 0,
     parameter int XL_PE_R   = 4,
-    parameter int XL_PE_C   = 4
+    parameter int XL_PE_C   = 4,
+    parameter int PIPE_SCALAR = 0
 ) (
     input  logic         clk,
     input  logic         rst_n,
@@ -142,7 +143,8 @@ module bil_bilisa_top #(
 
   bil_bilisa_core #(
       .OUT_AW(OUT_AW), .XL_M_MAX(XL_M_MAX), .XL_N_MAX(XL_N_MAX), .XL_K_MAX(XL_K_MAX),
-      .XL_ARRAY(XL_ARRAY), .XL_BRAM(XL_BRAM), .XL_PE_R(XL_PE_R), .XL_PE_C(XL_PE_C)
+      .XL_ARRAY(XL_ARRAY), .XL_BRAM(XL_BRAM), .XL_PE_R(XL_PE_R), .XL_PE_C(XL_PE_C),
+      .PIPE_SCALAR(PIPE_SCALAR)
   ) u_core (
       .clk(clk), .rst_n(rst_n),
       .init_i(core_init), .entry_i(core_entry), .caps_i(core_caps_i),

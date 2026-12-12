@@ -39,10 +39,11 @@ OUT_DEPTH ?= 2048
 XL_M_MAX  ?= 16
 XL_N_MAX  ?= 16
 XL_K_MAX  ?= 64
-XL_ARRAY  ?= 0
-XL_BRAM   ?= 0
-XL_PE_R   ?= 4
-XL_PE_C   ?= 4
+XL_ARRAY    ?= 0
+XL_BRAM     ?= 0
+XL_PE_R     ?= 4
+XL_PE_C     ?= 4
+PIPE_SCALAR ?= 0
 
 # nextpnr-ice40 target. 12 MHz = the HX8K-breakout oscillator; the clock is
 # only a P&R timing goal, the achieved Fmax is printed in the report.
@@ -120,18 +121,21 @@ CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
 	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX)
 else ifeq ($(TOP),bil_bilisa_fpga_top)
-CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)-a$(XL_ARRAY)-b$(XL_BRAM)-pe$(XL_PE_R)x$(XL_PE_C)
+CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)-x$(XL_M_MAX)x$(XL_N_MAX)x$(XL_K_MAX)-a$(XL_ARRAY)-b$(XL_BRAM)-pe$(XL_PE_R)x$(XL_PE_C)-ps$(PIPE_SCALAR)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH) \
 	-set XL_M_MAX $(XL_M_MAX) -set XL_N_MAX $(XL_N_MAX) -set XL_K_MAX $(XL_K_MAX) \
-	-set XL_ARRAY $(XL_ARRAY) -set XL_BRAM $(XL_BRAM) -set XL_PE_R $(XL_PE_R) -set XL_PE_C $(XL_PE_C)
+	-set XL_ARRAY $(XL_ARRAY) -set XL_BRAM $(XL_BRAM) -set XL_PE_R $(XL_PE_R) -set XL_PE_C $(XL_PE_C) \
+	-set PIPE_SCALAR $(PIPE_SCALAR)
 else
 CFG := $(BUILD)/cfg-$(TOP)-p$(MAX_PAGES)-o$(OUT_DEPTH)
 YS_PARAMS := -set MAX_PAGES $(MAX_PAGES) -set OUT_DEPTH $(OUT_DEPTH)
 endif
 
 .PHONY: all synth pnr bitstream bridge bridge-synth bilisa bilisa-synth bilisa-pnr bilisa-bridge \
-	bilisa-ecp5 bilisa-ecp5-synth ecp5-synth ecp5-pnr ecp5-stat report report-ecp5 \
-	clean check-tools check-tools-ecp5
+	bilisa-ecp5 bilisa-ecp5-synth bilisa-ecp5-bram bilisa-ecp5-bram-synth \
+	bilisa-ecp5-pipe bilisa-ecp5-pipe-synth \
+	ecp5-synth ecp5-pnr ecp5-stat report report-ecp5 \
+	clean check-tools check-tools-yosys check-tools-ecp5
 
 all: pnr
 
@@ -173,6 +177,12 @@ bilisa-ecp5-bram:
 bilisa-ecp5-bram-synth:
 	$(MAKE) ecp5-synth TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=16 XL_N_MAX=16 XL_K_MAX=64 XL_ARRAY=1 XL_BRAM=1 XL_PE_R=2 XL_PE_C=2
 
+bilisa-ecp5-pipe:
+	$(MAKE) ecp5-pnr TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=16 XL_N_MAX=16 XL_K_MAX=64 XL_ARRAY=1 XL_BRAM=1 XL_PE_R=2 XL_PE_C=2 PIPE_SCALAR=1
+
+bilisa-ecp5-pipe-synth:
+	$(MAKE) ecp5-synth TOP=bil_bilisa_fpga_top MAX_PAGES=1 OUT_DEPTH=256 XL_M_MAX=16 XL_N_MAX=16 XL_K_MAX=64 XL_ARRAY=1 XL_BRAM=1 XL_PE_R=2 XL_PE_C=2 PIPE_SCALAR=1
+
 check-tools:
 	@missing=""; for t in sv2v yosys nextpnr-ice40; do \
 	  command -v $$t >/dev/null 2>&1 || missing="$$missing $$t"; done; \
@@ -185,17 +195,24 @@ check-tools:
 	fi
 	@echo "sv2v $$(sv2v --version) | $$(yosys -V) | $$(nextpnr-ice40 --version 2>&1 | head -n1)"
 
-check-tools-ecp5:
-	@missing=""; for t in sv2v yosys nextpnr-ecp5; do \
+check-tools-yosys:
+	@missing=""; for t in sv2v yosys; do \
 	  command -v $$t >/dev/null 2>&1 || missing="$$missing $$t"; done; \
 	if [ -n "$$missing" ]; then \
 	  echo "ERROR: missing tools:$$missing"; \
+	  exit 127; \
+	fi
+	@echo "sv2v $$(sv2v --version) | $$(yosys -V)"
+
+check-tools-ecp5: check-tools-yosys
+	@if ! command -v nextpnr-ecp5 >/dev/null 2>&1; then \
+	  echo "ERROR: missing tools: nextpnr-ecp5"; \
 	  echo "  Install YosysHQ oss-cad-suite (nextpnr-ecp5 + yosys) or distro ecp5 packages"; \
 	  exit 127; \
 	fi
-	@echo "sv2v $$(sv2v --version) | $$(yosys -V) | $$(nextpnr-ecp5 --version 2>&1 | head -n1)"
+	@echo "$$(nextpnr-ecp5 --version 2>&1 | head -n1)"
 
-$(BUILD)/$(V_OUT): $(SV_SRCS) | check-tools
+$(BUILD)/$(V_OUT): $(SV_SRCS) | check-tools-yosys
 	@mkdir -p $(BUILD)
 	sv2v $(SV_SRCS) > $@.tmp 2> $(BUILD)/sv2v.log
 	@mv $@.tmp $@
@@ -235,7 +252,7 @@ bitstream: $(BUILD)/ice40.asc
 # SoftISA larger-RAM ECP5 sizing (Yosys only). BilISA uses `bilisa-ecp5-synth` / `bilisa-ecp5`.
 ECP5_PAGES ?= 16
 ECP5_OUT   ?= 4096
-ecp5-stat: $(BUILD)/$(V_OUT) | check-tools-ecp5
+ecp5-stat: $(BUILD)/$(V_OUT) | check-tools-yosys
 	yosys -q -l $(BUILD)/yosys-ecp5.log -p "\
 	  read_verilog -sv $(BUILD)/$(V_OUT); \
 	  chparam -set MAX_PAGES $(ECP5_PAGES) -set OUT_DEPTH $(ECP5_OUT) $(TOP); \
@@ -245,7 +262,7 @@ ecp5-stat: $(BUILD)/$(V_OUT) | check-tools-ecp5
 	@echo "== ECP5 Yosys-only TOP=$(TOP) MAX_PAGES=$(ECP5_PAGES) OUT_DEPTH=$(ECP5_OUT) =="
 	@grep -E '^ +[0-9]+ +(LUT4|TRELLIS_FF|DP16KD|CCU2C|TRELLIS_DPR16X4|L6MUX21|PFUMX)|cells$$' $(BUILD)/yosys-ecp5.rpt | tail -n 12
 
-$(BUILD)/ecp5.json: $(BUILD)/$(V_OUT) $(CFG) | check-tools-ecp5
+$(BUILD)/ecp5.json: $(BUILD)/$(V_OUT) $(CFG) | check-tools-yosys
 	yosys -q -l $(BUILD)/yosys-ecp5.log -p "\
 	  read_verilog -sv $(BUILD)/$(V_OUT); \
 	  chparam $(YS_PARAMS) $(TOP); \
@@ -257,7 +274,7 @@ $(BUILD)/ecp5.json: $(BUILD)/$(V_OUT) $(CFG) | check-tools-ecp5
 ecp5-synth: $(BUILD)/ecp5.json
 	@$(MAKE) --no-print-directory report-ecp5-yosys
 
-$(BUILD)/ecp5.config: $(BUILD)/ecp5.json
+$(BUILD)/ecp5.config: $(BUILD)/ecp5.json | check-tools-ecp5
 	nextpnr-ecp5 $(ECP5_DEVICE) --package $(ECP5_PACKAGE) --speed $(ECP5_SPEED) \
 	  --json $< --textcfg $(BUILD)/ecp5.config \
 	  --freq $(ECP5_FREQ) --seed $(SEED) -l $(BUILD)/pnr-ecp5.log -q

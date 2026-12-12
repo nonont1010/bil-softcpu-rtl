@@ -32,10 +32,15 @@ module bil_bilisa_core #(
     //             tile in blocks; wall-clock only -- architectural cycles/state/out identical.
     // XL_BRAM=1 : back A/B/Acc tiles with banked sync-read BRAMs (bil_bilisa_xl_bram) instead
     //             of flop arrays (~24.5k flops -> 8..24 DP16KD at 16x16x64); implies XL_ARRAY.
-    parameter int XL_ARRAY = 0,
-    parameter int XL_BRAM  = 0,
-    parameter int XL_PE_R  = 4,
-    parameter int XL_PE_C  = 4
+    // PIPE_SCALAR=0: legacy multi-cycle scalar FSM (C_IF -> C_EX -> C_LD).
+    // PIPE_SCALAR=1: non-speculative 3-stage pipeline (IF -> EX/COMMIT -> WB) with
+    //                EX/WB register bypass, 1-cycle load-use interlock, taken-branch/SMC
+    //                refill bubble, and full latch zeroize on !rst_n / init_i.
+    parameter int XL_ARRAY    = 0,
+    parameter int XL_BRAM     = 0,
+    parameter int XL_PE_R     = 4,
+    parameter int XL_PE_C     = 4,
+    parameter int PIPE_SCALAR = 0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -163,6 +168,29 @@ module bil_bilisa_core #(
   logic [31:0] ld_addr_q;
   logic        phase_q; // 0=present addr, 1=consume rd_data (COPY / XL beats)
 
+  // Phase 3 non-speculative pipeline latches (used when PIPE_SCALAR != 0).
+  logic        wb_valid_q;
+  logic        wb_is_load_q;
+  logic [4:0]  wb_rd_q;
+  logic [31:0] wb_val_q;
+  logic [2:0]  wb_funct3_q;
+  logic        hold_valid_q;
+  logic [31:0] hold_insn_q;
+  logic        retire_pipe_q;
+
+  logic [31:0] wb_ld_val, wb_val_eff;
+  always_comb begin
+    unique case (wb_funct3_q)
+      3'd0: wb_ld_val = {{24{rd_data_i[7]}}, rd_data_i[7:0]};
+      3'd1: wb_ld_val = {{16{rd_data_i[15]}}, rd_data_i[15:0]};
+      3'd2: wb_ld_val = rd_data_i;
+      3'd4: wb_ld_val = {24'h0, rd_data_i[7:0]};
+      3'd5: wb_ld_val = {16'h0, rd_data_i[15:0]};
+      default: wb_ld_val = 32'h0;
+    endcase
+    wb_val_eff = wb_is_load_q ? wb_ld_val : wb_val_q;
+  end
+
   // Banked BRAM readout wire (driven by g_xl_bram when XL_BRAM != 0).
   logic signed [31:0] xb_store_rdata;
 
@@ -190,12 +218,15 @@ module bil_bilisa_core #(
     if (!rst_n) cst_prev_q <= C_IDLE;
     else        cst_prev_q <= cst_q;
   end
-  assign retire_o = (cst_q != cst_prev_q) && (cst_prev_q != C_IDLE) &&
-                    (cst_q == C_IF || cst_q == C_DONE);
+  assign retire_o = (PIPE_SCALAR != 0) ? retire_pipe_q :
+                    ((cst_q != cst_prev_q) && (cst_prev_q != C_IDLE) &&
+                     (cst_q == C_IF || cst_q == C_DONE));
   assign exit_kind_o  = exit_q;
   assign fault_kind_o = fkind_q;
   assign fault_payload_o = fpay_q;
-  assign dbg_reg_o    = x_q[dbg_reg_i];
+  assign dbg_reg_o    = (dbg_reg_i == 5'd0) ? 32'h0 :
+                        ((PIPE_SCALAR != 0) && wb_valid_q && (wb_rd_q == dbg_reg_i)) ? wb_val_eff :
+                        x_q[dbg_reg_i];
 
   logic        chg_cyc, cyc_exceed, out_chg, out_ovf, m_note, mem_ok;
   logic [63:0] chg_n, max_cycles_w, cycles_w;
@@ -232,7 +263,7 @@ module bil_bilisa_core #(
   logic [32:0] pc_end;
   logic        pc_bad;
 
-  assign insn    = insn_q;
+  assign insn    = (PIPE_SCALAR != 0) ? (hold_valid_q ? hold_insn_q : if_data_i) : insn_q;
   assign opcode  = insn[6:0];
   assign rd      = insn[11:7];
   assign funct3  = insn[14:12];
@@ -244,11 +275,49 @@ module bil_bilisa_core #(
   assign imm_b   = {{19{insn[31]}}, insn[31], insn[7], insn[30:25], insn[11:8], 1'b0};
   assign imm_j   = {{11{insn[31]}}, insn[31], insn[19:12], insn[20], insn[30:21], 1'b0};
   assign next_pc = pc_q + 32'd4;
-  assign a       = x_q[rs1];
-  assign b       = x_q[rs2];
+  // Bypass only non-load ALU results from EX/WB so BRAM rd_data_i never feeds EX combinational paths.
+  assign a       = (rs1 == 5'd0) ? 32'h0 :
+                   ((PIPE_SCALAR != 0) && wb_valid_q && !wb_is_load_q && (wb_rd_q == rs1)) ? wb_val_q :
+                   x_q[rs1];
+  assign b       = (rs2 == 5'd0) ? 32'h0 :
+                   ((PIPE_SCALAR != 0) && wb_valid_q && !wb_is_load_q && (wb_rd_q == rs2)) ? wb_val_q :
+                   x_q[rs2];
   assign pc_end  = {1'b0, pc_q} + 33'd4;
   assign pc_bad  = (pc_q[1:0] != 2'b00) || (pc_end > {1'b0, mem_bytes_o});
-  assign if_addr_o = pc_q;
+  assign if_addr_o = ((PIPE_SCALAR != 0) && (cst_q == C_EX)) ? next_pc : pc_q;
+
+  logic ex_uses_rs1, ex_uses_rs2;
+  always_comb begin
+    ex_uses_rs1 = 1'b0;
+    ex_uses_rs2 = 1'b0;
+    if (PIPE_SCALAR != 0) begin
+      unique case (opcode)
+        OP_JALR, OP_LOAD, OP_OP_IMM: begin
+          ex_uses_rs1 = 1'b1;
+        end
+        OP_BRANCH, OP_STORE, OP_OP: begin
+          ex_uses_rs1 = 1'b1;
+          ex_uses_rs2 = 1'b1;
+        end
+        OP_CUSTOM2: begin
+          ex_uses_rs1 = (funct7 != XL_PULSE_MAC);
+        end
+        OP_CUSTOM3: begin
+          if (funct7 == 7'd2) begin
+            ex_uses_rs1 = 1'b1;
+          end else if (funct7 == 7'd3) begin
+            ex_uses_rs1 = 1'b1;
+            ex_uses_rs2 = 1'b1;
+          end
+        end
+        default: ;
+      endcase
+    end
+  end
+
+  wire load_hazard_stall = (PIPE_SCALAR != 0) && (cst_q == C_EX) && wb_valid_q && wb_is_load_q &&
+                           (wb_rd_q != 5'd0) && !pc_bad &&
+                           ((ex_uses_rs1 && (rs1 == wb_rd_q)) || (ex_uses_rs2 && (rs2 == wb_rd_q)));
 
   logic        ev_exit, ev_fault, ev_ill;
   logic [1:0]  ev_exit_kind;
@@ -358,7 +427,7 @@ module bil_bilisa_core #(
           wr_be_o   = 4'b1111;
         end
       end
-    end else if (cst_q == C_EX) begin
+    end else if (cst_q == C_EX && !load_hazard_stall) begin
       chg_cyc   = 1'b1;
       chg_n     = 64'd1;
       rd_addr_o = ld_addr;
@@ -594,12 +663,12 @@ module bil_bilisa_core #(
           default: ev_ill = 1'b1;
         endcase
       end
-      ok_retire = !ev_exit && !ev_fault && !ev_ill && !go_ld;
+      ok_retire = !ev_exit && !ev_fault && !ev_ill && ((PIPE_SCALAR != 0) || !go_ld);
       if (!ok_retire) begin
         wx_en = 1'b0; st_en = 1'b0; out_we_o = 1'b0; go_copy = 1'b0;
         go_xl_desc = 1'b0; go_xl_pulse = 1'b0;
       end
-      if (cst_q == C_EX) wr_en_o = st_en;
+      if (cst_q == C_EX && !load_hazard_stall) wr_en_o = st_en;
     end else if (cst_q == C_LD) begin
       // Complete a load: address was presented during C_EX; rd_data is now valid.
       rd_addr_o = ld_addr_q;
@@ -615,12 +684,22 @@ module bil_bilisa_core #(
     end
   end
 
-  wire retire_wcap = (cst_q == C_EX) && ok_retire && (opcode == OP_CUSTOM3) &&
-                     (funct7 == 7'd1);
+  wire retire_wcap = (cst_q == C_EX) && !load_hazard_stall && ok_retire &&
+                     (opcode == OP_CUSTOM3) && (funct7 == 7'd1);
 
-  // Silence unused (acct still drives cyc_exceed for API symmetry).
+  wire [32:0] st_end33 = {1'b0, st_addr} + {1'b0, m_len};
+  wire [32:0] if_end33 = {1'b0, next_pc} + 33'd4;
+  wire store_hits_if = (PIPE_SCALAR != 0) && (cst_q == C_EX) && !load_hazard_stall &&
+                       ok_retire && st_en &&
+                       ({1'b0, st_addr} < if_end33) && (st_end33 > {1'b0, next_pc});
+
+  // Silence unused (acct still drives cyc_exceed; mode-gated regs keep -Wall clean).
   logic unused_ok;
-  assign unused_ok = &{1'b0, out_bytes, cyc_exceed};
+  assign unused_ok = &{1'b0, out_bytes, cyc_exceed, 4'(cst_prev_q),
+                       wb_valid_q, wb_is_load_q, wb_rd_q, wb_val_q, wb_funct3_q,
+                       hold_valid_q, hold_insn_q, retire_pipe_q,
+                       wb_ld_val, wb_val_eff, ex_uses_rs1, ex_uses_rs2,
+                       load_hazard_stall, store_hits_if, ld_addr_q, insn_q};
 
   // ---- XL banked BRAM tile storage (XL_BRAM=1) + weight-stationary array ----
   // Block sweep for nb in N-blocks: load weights, then mb in M-blocks.
@@ -765,6 +844,9 @@ module bil_bilisa_core #(
       xl_hold_insn_q <= '0;
       xp_nb_q <= '0; xp_mb_q <= '0; xp_ld_q <= 1'b0;
       insn_q <= '0; ld_addr_q <= '0; phase_q <= 1'b0;
+      wb_valid_q <= 1'b0; wb_is_load_q <= 1'b0; wb_rd_q <= '0;
+      wb_val_q <= '0; wb_funct3_q <= '0;
+      hold_valid_q <= 1'b0; hold_insn_q <= '0; retire_pipe_q <= 1'b0;
     end else if (init_i) begin
       cst_q <= C_IDLE;
       pc_q <= entry_i; caps_q <= caps_i; tariff_q <= tariff_i; out_len_q <= '0;
@@ -786,13 +868,26 @@ module bil_bilisa_core #(
       xl_hold_insn_q <= '0;
       xp_nb_q <= '0; xp_mb_q <= '0; xp_ld_q <= 1'b0;
       insn_q <= '0; ld_addr_q <= '0; phase_q <= 1'b0;
+      wb_valid_q <= 1'b0; wb_is_load_q <= 1'b0; wb_rd_q <= '0;
+      wb_val_q <= '0; wb_funct3_q <= '0;
+      hold_valid_q <= 1'b0; hold_insn_q <= '0; retire_pipe_q <= 1'b0;
     end else begin
+      if (PIPE_SCALAR != 0) begin
+        if (wb_valid_q && wb_rd_q != 5'd0) x_q[wb_rd_q] <= wb_val_eff;
+        wb_valid_q    <= 1'b0;
+        wb_is_load_q  <= 1'b0;
+        retire_pipe_q <= 1'b0;
+      end
       unique case (cst_q)
         C_IDLE: if (run_i) cst_q <= C_IF;
 
-        // Two-phase fetch: cycle 0 presents pc to BRAM; cycle 1 latches if_data.
+        // Fetch: 1-cycle BRAM refill in PIPE_SCALAR=1; 2-phase latch in PIPE_SCALAR=0.
         C_IF: begin
-          if (!phase_q) begin
+          if (PIPE_SCALAR != 0) begin
+            hold_valid_q <= 1'b0;
+            phase_q      <= 1'b0;
+            cst_q        <= C_EX;
+          end else if (!phase_q) begin
             phase_q <= 1'b1;
           end else begin
             insn_q  <= if_data_i;
@@ -802,60 +897,94 @@ module bil_bilisa_core #(
         end
 
         C_EX: begin
-          if (ev_exit || ev_fault || ev_ill) begin
-            cst_q   <= C_DONE;
-            exit_q  <= ev_ill ? 2'd2 : (ev_fault ? 2'd2 : ev_exit_kind);
-            fkind_q <= ev_ill ? F_ILLEGAL : (ev_fault ? ev_fkind : F_NONE);
-            fpay_q  <= ev_ill ? insn : 32'h0;
-          end else if (go_ld) begin
-            ld_addr_q <= ld_addr;
-            phase_q   <= 1'b0;
-            cst_q     <= C_LD;
-          end else if (go_xl_desc) begin
-            xl_op_q        <= xl_op_next;
-            xl_desc_q      <= a;
-            xl_di_q        <= 2'd0;
-            xl_i_q         <= 32'd0;
-            xl_hold_insn_q <= insn;
-            phase_q        <= 1'b0;
-            cst_q          <= C_XL_DESC;
-          end else if (go_xl_pulse) begin
-            pc_q <= next_pc;
-            if (USE_XL_ARRAY != 0) begin
-              // Physical schedule only; t_kctr_q advances when the sweep completes.
-              xp_nb_q <= 16'd0;
-              xp_mb_q <= 16'd0;
-              xp_ld_q <= 1'b1;
-              phase_q <= 1'b0;
-              cst_q   <= C_XL_PULSE;
-            end else begin
-              for (int mi = 0; mi < XL_M_MAX; mi++) begin
-                if (mi < int'(t_m_q)) begin
-                  for (int ni = 0; ni < XL_N_MAX; ni++) begin
-                    if (ni < int'(t_n_q)) begin
-                      t_acc_q[mi * int'(t_n_q) + ni] <=
-                          t_acc_q[mi * int'(t_n_q) + ni] +
-                          (32'(t_a_q[mi * int'(t_k_q) + int'(t_kctr_q)]) *
-                           32'(t_b_q[ni * int'(t_k_q) + int'(t_kctr_q)]));
+          if (load_hazard_stall) begin
+            hold_insn_q  <= insn;
+            hold_valid_q <= 1'b1;
+          end else begin
+            if (PIPE_SCALAR != 0) hold_valid_q <= 1'b0;
+            if (ev_exit || ev_fault || ev_ill) begin
+              cst_q   <= C_DONE;
+              exit_q  <= ev_ill ? 2'd2 : (ev_fault ? 2'd2 : ev_exit_kind);
+              fkind_q <= ev_ill ? F_ILLEGAL : (ev_fault ? ev_fkind : F_NONE);
+              fpay_q  <= ev_ill ? insn : 32'h0;
+              if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
+            end else if (go_ld) begin
+              if (PIPE_SCALAR != 0) begin
+                pc_q          <= next_pc;
+                wb_valid_q    <= (rd != 5'd0);
+                wb_is_load_q  <= (rd != 5'd0);
+                wb_rd_q       <= rd;
+                wb_funct3_q   <= funct3;
+                retire_pipe_q <= 1'b1;
+                cst_q         <= C_EX;
+              end else begin
+                ld_addr_q <= ld_addr;
+                phase_q   <= 1'b0;
+                cst_q     <= C_LD;
+              end
+            end else if (go_xl_desc) begin
+              xl_op_q        <= xl_op_next;
+              xl_desc_q      <= a;
+              xl_di_q        <= 2'd0;
+              xl_i_q         <= 32'd0;
+              xl_hold_insn_q <= insn;
+              phase_q        <= 1'b0;
+              cst_q          <= C_XL_DESC;
+            end else if (go_xl_pulse) begin
+              pc_q <= next_pc;
+              if (USE_XL_ARRAY != 0) begin
+                // Physical schedule only; t_kctr_q advances when the sweep completes.
+                xp_nb_q <= 16'd0;
+                xp_mb_q <= 16'd0;
+                xp_ld_q <= 1'b1;
+                phase_q <= 1'b0;
+                cst_q   <= C_XL_PULSE;
+              end else begin
+                for (int mi = 0; mi < XL_M_MAX; mi++) begin
+                  if (mi < int'(t_m_q)) begin
+                    for (int ni = 0; ni < XL_N_MAX; ni++) begin
+                      if (ni < int'(t_n_q)) begin
+                        t_acc_q[mi * int'(t_n_q) + ni] <=
+                            t_acc_q[mi * int'(t_n_q) + ni] +
+                            (32'(t_a_q[mi * int'(t_k_q) + int'(t_kctr_q)]) *
+                             32'(t_b_q[ni * int'(t_k_q) + int'(t_kctr_q)]));
+                      end
                     end
                   end
                 end
+                t_kctr_q <= t_kctr_q + 16'd1;
+                if (PIPE_SCALAR != 0) begin
+                  retire_pipe_q <= 1'b1;
+                  cst_q         <= C_EX;
+                end else begin
+                  cst_q         <= C_IF;
+                end
               end
-              t_kctr_q <= t_kctr_q + 16'd1;
-              cst_q    <= C_IF;
-            end
-          end else begin
-            pc_q <= nx_pc;
-            if (wx_en && rd != 5'd0) x_q[rd] <= wx_val;
-            if (retire_wcap) caps_q <= {3'b0, rs2};
-            if (out_we_o) out_len_q <= out_len_q + 32'd1;
-            if (go_copy) begin
-              cst_q    <= C_COPY;
-              cp_src_q <= a;
-              cp_rem_q <= b;
-              phase_q  <= 1'b0;
             end else begin
-              cst_q <= C_IF;
+              pc_q <= nx_pc;
+              if (wx_en && rd != 5'd0) begin
+                if (PIPE_SCALAR != 0) begin
+                  wb_valid_q   <= 1'b1;
+                  wb_is_load_q <= 1'b0;
+                  wb_rd_q      <= rd;
+                  wb_val_q     <= wx_val;
+                end else begin
+                  x_q[rd] <= wx_val;
+                end
+              end
+              if (retire_wcap) caps_q <= {3'b0, rs2};
+              if (out_we_o) out_len_q <= out_len_q + 32'd1;
+              if (go_copy) begin
+                cst_q    <= C_COPY;
+                cp_src_q <= a;
+                cp_rem_q <= b;
+                phase_q  <= 1'b0;
+              end else if (PIPE_SCALAR != 0) begin
+                retire_pipe_q <= 1'b1;
+                cst_q         <= ((nx_pc != next_pc) || store_hits_if) ? C_IF : C_EX;
+              end else begin
+                cst_q <= C_IF;
+              end
             end
           end
         end
@@ -874,7 +1003,10 @@ module bil_bilisa_core #(
             cp_src_q  <= cp_src_q + 32'd1;
             cp_rem_q  <= cp_rem_q - 32'd1;
             out_len_q <= out_len_q + 32'd1;
-            if (cp_rem_q == 32'd1) cst_q <= C_IF;
+            if (cp_rem_q == 32'd1) begin
+              cst_q <= C_IF;
+              if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
+            end
           end
         end
 
@@ -898,6 +1030,7 @@ module bil_bilisa_core #(
                 end else begin
                   t_kctr_q <= t_kctr_q + 16'd1;
                   cst_q    <= C_IF;
+                  if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
                 end
               end
             end
@@ -924,6 +1057,7 @@ module bil_bilisa_core #(
                 end else begin
                   t_kctr_q <= t_kctr_q + 16'd1;
                   cst_q    <= C_IF;
+                  if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
                 end
               end
             end
@@ -942,6 +1076,7 @@ module bil_bilisa_core #(
               xp_mb_q <= 16'd0;
               pc_q    <= next_pc;
               cst_q   <= C_IF;
+              if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
             end
           end
         end
@@ -952,6 +1087,7 @@ module bil_bilisa_core #(
             exit_q  <= 2'd2;
             fkind_q <= ev_fkind;
             fpay_q  <= 32'h0;
+            if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
           end else if (!phase_q) begin
             phase_q <= 1'b1;
           end else if (xl_desc_advance) begin
@@ -969,6 +1105,7 @@ module bil_bilisa_core #(
                   exit_q  <= 2'd2;
                   fkind_q <= F_ILLEGAL;
                   fpay_q  <= xl_hold_insn_q;
+                  if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
                 end else begin
                   t_cfg_q  <= 1'b1;
                   t_m_q    <= d_m;
@@ -987,6 +1124,7 @@ module bil_bilisa_core #(
                     for (int i = 0; i < XL_ACC_MAX; i++) t_acc_q[i] <= '0;
                     pc_q  <= next_pc;
                     cst_q <= C_IF;
+                    if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
                   end
                 end
               end else if (xl_op_q == 3'd1 || xl_op_q == 3'd2) begin
@@ -995,6 +1133,7 @@ module bil_bilisa_core #(
                   exit_q  <= 2'd2;
                   fkind_q <= F_MEM_OOB;
                   fpay_q  <= 32'h0;
+                  if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
                 end else begin
                   xl_base_q   <= d_w0;
                   xl_stride_q <= (d_w2 == 32'd0) ? 32'd1 : d_w2;
@@ -1009,6 +1148,7 @@ module bil_bilisa_core #(
                   exit_q  <= 2'd2;
                   fkind_q <= F_MEM_OOB;
                   fpay_q  <= 32'h0;
+                  if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
                 end else begin
                   xl_base_q   <= d_w0;
                   xl_stride_q <= (d_w2 == 32'd0) ? 32'd4 : d_w2;
@@ -1030,6 +1170,7 @@ module bil_bilisa_core #(
             exit_q  <= 2'd2;
             fkind_q <= ev_fkind;
             fpay_q  <= 32'h0;
+            if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
           end else if (!phase_q) begin
             phase_q <= 1'b1;
           end else if (xl_ingest_step) begin
@@ -1045,6 +1186,7 @@ module bil_bilisa_core #(
               else                t_cols_q <= t_cols_q + 16'd1;
               pc_q  <= next_pc;
               cst_q <= C_IF;
+              if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
             end else begin
               xl_i_q <= xl_i_q + 32'd1;
             end
@@ -1057,6 +1199,7 @@ module bil_bilisa_core #(
             exit_q  <= 2'd2;
             fkind_q <= ev_fkind;
             fpay_q  <= 32'h0;
+            if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
           end else if ((XL_BRAM != 0) && !phase_q) begin
             phase_q <= 1'b1; // 1-cycle sync read from u_xl_bram
           end else if (xl_store_step) begin
@@ -1064,6 +1207,7 @@ module bil_bilisa_core #(
             if (xl_i_q + 32'd1 >= xl_count_q) begin
               pc_q  <= next_pc;
               cst_q <= C_IF;
+              if (PIPE_SCALAR != 0) retire_pipe_q <= 1'b1;
             end else begin
               xl_i_q <= xl_i_q + 32'd1;
               if (xl_sj_q + 16'd1 < t_n_q) begin
