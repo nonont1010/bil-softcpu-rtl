@@ -171,6 +171,27 @@ inline std::vector<Vec> directed_cases() {
   d.push_back(mk("lb_second_page", 2, words({LUI_X1_1, LB, EBREAK}), 0, 0, 3, 2, 2));
   d.push_back(mk("weaken_equal", 1, words({WEAKEN1, WEAKEN1, EBREAK}), 0, 0, 3, 0, 1));
   d.push_back(mk("weaken_strengthen", 1, words({WEAKEN1, WEAKEN2, EBREAK}), 2, 5, 2, 0, 1));
+  // Phase 3 pipeline-hazard directed cases (forwarding, load-use stall, WAW, SMC [pc+4, pc+8)).
+  d.push_back(mk("pipe_alu_fwd", 1,
+                 words({0x00a00093, 0x00508113, 0x002081b3, 0x06300013, 0x00300233, 0x00100073}),
+                 0, 0, 6, 0, 2));
+  d.push_back(mk("pipe_load_use_alu", 1,
+                 words({0x01400093, 0x0000a103, 0x00110193, 0x0401807b, 0x00100073, 0x00100073}),
+                 0, 0, 5, 1, 2));
+  d.push_back(mk("pipe_indep_loads_waw", 1,
+                 words({0x02400513, 0x00052083, 0x00452103, 0x00108193, 0x00052203, 0x02000213,
+                        0x00052003, 0x004002b3, 0x00100073, 0x11223344, 0x55667788}),
+                 0, 0, 9, 1, 2));
+  d.push_back(mk("pipe_smc_sw_next_pc", 1,
+                 words({0x01800093, 0x0000a083, 0x01000113, 0x00112023, 0x06300193, 0x00100073,
+                        0x00100073}),
+                 0, 0, 5, 1, 2));
+  d.push_back(mk("pipe_smc_sb_overlap", 1,
+                 words({0x00700093, 0x01000113, 0x00000193, 0x00110123, 0x00100193, 0x0401807b,
+                        0x00100073}),
+                 0, 0, 7, 1, 2));
+  d.push_back(mk("pipe_lw_then_ebreak", 1,
+                 words({0x00c00513, 0x00052083, 0x00100073, 0xcafebabe}), 0, 0, 3, 1, 2));
   return d;
 }
 

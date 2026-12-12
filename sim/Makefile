@@ -74,6 +74,7 @@ CPP_SRCS := $(TB)/sim_main.cpp
 VECS     := $(wildcard $(VECDIR)/*.vec)
 
 .PHONY: bilisa-smoke bilisa-parity bilisa-parity-scalar bilisa-xl-sweep bilisa-xl-sweep-scalar bilisa-vectors bilisa-vectors-check bilisa-dpi
+.PHONY: bilisa-parity-pipe bilisa-dpi-pipe bilisa-parity-pipe-bram bilisa-dpi-pipe-bram
 .PHONY: bilisa-bridge-smoke bilisa-bridge-parity
 .PHONY: litex-shim wb-adapter wb-smoke wb-parity bilisa-wb-smoke bilisa-wb-parity wb-all litex-sim litex-vex-magic litex-vex-chamber
 .PHONY: mmio-server bilisa-mmio-server
@@ -153,8 +154,9 @@ BI_OUT    ?= 4096
 # XL_ARRAY=1 (default for sim): weight-stationary PE array; 0 = legacy scalar tile.
 # XL_BRAM=1 : banked sync-read DP16KD tile storage (bil_bilisa_xl_bram; implies XL_ARRAY).
 # Architectural BKART2 cycles/digests are identical either way (ADR-0002).
-XL_ARRAY  ?= 1
-XL_BRAM   ?= 0
+XL_ARRAY    ?= 1
+XL_BRAM     ?= 0
+PIPE_SCALAR ?= 0
 BI_TOP    := bil_bilisa_top
 BI_EXE    := $(BI_BUILD)/V$(BI_TOP)
 BI_VECDIR := $(TB)/bilisa_vectors
@@ -173,6 +175,7 @@ $(BI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp | check-verilator
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
 	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) -GXL_BRAM=$(XL_BRAM) \
+	  -GPIPE_SCALAR=$(PIPE_SCALAR) \
 	  -Mdir $(BI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS -std=c++17 \
@@ -189,6 +192,12 @@ bilisa-parity-bram:
 
 bilisa-xl-sweep-bram:
 	$(MAKE) bilisa-xl-sweep XL_ARRAY=1 XL_BRAM=1 BI_BUILD=$(ROOT)/sim/build-bilisa-bram
+
+bilisa-parity-pipe:
+	$(MAKE) bilisa-parity PIPE_SCALAR=1 BI_BUILD=$(ROOT)/sim/build-bilisa-pipe
+
+bilisa-parity-pipe-bram:
+	$(MAKE) bilisa-parity PIPE_SCALAR=1 XL_ARRAY=1 XL_BRAM=1 BI_BUILD=$(ROOT)/sim/build-bilisa-pipe-bram
 
 # ---- BilISA per-retire lockstep vs the bilkrnl C oracle (read-only link) ----------------
 # Same RTL + same TB source as bilisa-parity, built with -DBIL_LOCKSTEP and linked against
@@ -214,6 +223,7 @@ $(DPI_EXE): $(BI_SRCS) $(TB)/bilisa_main.cpp $(DPI_ORACLE) | check-verilator
 	  --top-module $(BI_TOP) \
 	  -GMAX_PAGES=$(BI_PAGES) -GOUT_DEPTH=$(BI_OUT) \
 	  -GXL_M_MAX=16 -GXL_N_MAX=16 -GXL_K_MAX=64 -GXL_ARRAY=$(XL_ARRAY) -GXL_BRAM=$(XL_BRAM) \
+	  -GPIPE_SCALAR=$(PIPE_SCALAR) \
 	  -Mdir $(DPI_BUILD) \
 	  $(BI_SRCS) $(TB)/bilisa_main.cpp \
 	  -CFLAGS "-std=c++17 -DBIL_LOCKSTEP -I$(ORACLE_DIR)" \
@@ -228,6 +238,12 @@ bilisa-dpi:
 	  $(MAKE) $(DPI_EXE) $(wildcard $(BI_VECDIR)/*) && \
 	  $(DPI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES); \
 	fi
+
+bilisa-dpi-pipe:
+	$(MAKE) bilisa-dpi PIPE_SCALAR=1 DPI_BUILD=$(ROOT)/sim/build-bilisa-dpi-pipe
+
+bilisa-dpi-pipe-bram:
+	$(MAKE) bilisa-dpi PIPE_SCALAR=1 XL_ARRAY=1 XL_BRAM=1 DPI_BUILD=$(ROOT)/sim/build-bilisa-dpi-pipe-bram
 
 # BilISA registered-request CSR bridge (host bus wrap). Separate build dir; the bridge
 # instantiates bil_bilisa_top, so the direct-port TB above is untouched.
@@ -446,6 +462,8 @@ vectors-check:
 clean:
 	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
 	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi \
-	  $(ROOT)/sim/build-bilisa-bridge \
+	  $(ROOT)/sim/build-bilisa-bram $(ROOT)/sim/build-bilisa-pipe \
+	  $(ROOT)/sim/build-bilisa-pipe-bram $(ROOT)/sim/build-bilisa-dpi-pipe \
+	  $(ROOT)/sim/build-bilisa-dpi-pipe-bram $(ROOT)/sim/build-bilisa-bridge \
 	  $(ROOT)/sim/build-bilisa-scalar $(ROOT)/sim/build-wb-adapter $(ROOT)/sim/build-wb \
 	  $(ROOT)/sim/build-bilisa-wb $(ROOT)/sim/build-litex $(ROOT)/sim/build-litex-vex

@@ -12,7 +12,7 @@ Out-of-tree SoftISA + MMIO RTL for [bilkrnl](https://github.com/nonont1010/bilkr
 | [`softcpu/qemu/bil_isa.c`](https://github.com/nonont1010/bilkrnl/blob/main/softcpu/qemu/bil_isa.c) | Reference 1C SoftISA body to port from |
 | [`docs/roadmap/1d-fpga.md`](https://github.com/nonont1010/bilkrnl/blob/main/docs/roadmap/1d-fpga.md) | Milestone plan |
 
-See [`CONTRACTS.md`](CONTRACTS.md) for the pinned bilkrnl revision.
+See [`CONTRACTS.md`](CONTRACTS.md) for the pinned bilkrnl revision, and [`docs/book/README.md`](docs/book/README.md) for the full technical book covering RTL foundations, SoftISA/BilISA architecture, `PIPE_SCALAR=1`, `XL_SYS`, and Lean 4 co-verification.
 
 ## Layout
 
