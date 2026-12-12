@@ -435,8 +435,7 @@ litex-sim:
 
 # ---- VexRiscv guest probing both MAGICs (optional; litex + vexriscv data + riscv gcc) ----------
 # See docs/litex-sim.md. Builds firmware, soc/litex_bil_vex.py SoC, Verilator, runs tb/litex_vex_main.cpp.
-LVX_BUILD ?= $(ROOT)/sim/build-litex-vex \
-	  $(ROOT)/sim/build-mmio $(ROOT)/sim/build-bilisa-mmio
+LVX_BUILD ?= $(ROOT)/sim/build-litex-vex
 
 LVX_ENV = ROOT=$(ROOT) RTL=$(RTL) TB=$(TB) VERILATOR=$(VERILATOR) LITEX_PYTHON=$(LITEX_PYTHON) \
 	  LVX_BUILD=$(LVX_BUILD) RISCV_PREFIX=$(RISCV_PREFIX)
@@ -466,4 +465,5 @@ clean:
 	  $(ROOT)/sim/build-bilisa-pipe-bram $(ROOT)/sim/build-bilisa-dpi-pipe \
 	  $(ROOT)/sim/build-bilisa-dpi-pipe-bram $(ROOT)/sim/build-bilisa-bridge \
 	  $(ROOT)/sim/build-bilisa-scalar $(ROOT)/sim/build-wb-adapter $(ROOT)/sim/build-wb \
-	  $(ROOT)/sim/build-bilisa-wb $(ROOT)/sim/build-litex $(ROOT)/sim/build-litex-vex
+	  $(ROOT)/sim/build-bilisa-wb $(ROOT)/sim/build-litex $(ROOT)/sim/build-litex-vex \
+	  $(ROOT)/sim/build-mmio $(ROOT)/sim/build-bilisa-mmio
