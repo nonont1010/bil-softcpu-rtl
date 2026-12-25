@@ -204,17 +204,27 @@ module bil_bilisa_top #(
   assign trc_out_waddr_o = 32'(core_out_waddr);
   assign trc_out_wdata_o = core_out_wdata;
 
-  // ---- out buffer (combo read via mux; avoids bare-array sv2v/Yosys sens) ------
+  // ---- out buffer (balanced binary mux tree; avoids O(N) chain & sv2v sens) ---
   logic [7:0] outb [0:OUT_DEPTH-1];
   logic       clr_out_we;
   logic [OUT_AW-1:0] out_raddr;
   logic [7:0]        out_rdata;
 
-  always_comb begin
-    out_rdata = outb[0];
-    for (int i = 1; i < OUT_DEPTH; i++)
-      if (OUT_AW'(i) == out_raddr) out_rdata = outb[i];
-  end
+  /* verilator lint_off UNOPTFLAT */
+  logic [7:0] rd_node [1:2*OUT_DEPTH-1];
+  /* verilator lint_on UNOPTFLAT */
+  genvar gi;
+  generate
+    for (gi = 0; gi < OUT_DEPTH; gi++) begin : g_outb_leaf
+      assign rd_node[OUT_DEPTH + gi] = outb[gi];
+    end
+    for (gi = 1; gi < OUT_DEPTH; gi++) begin : g_outb_mux
+      localparam int LVL = $clog2(gi + 1) - 1;
+      localparam int BIT = OUT_AW - 1 - LVL;
+      assign rd_node[gi] = out_raddr[BIT] ? rd_node[2 * gi + 1] : rd_node[2 * gi];
+    end
+  endgenerate
+  assign out_rdata = rd_node[1];
   assign dbg_out_o = out_rdata;
 
   always_ff @(posedge clk) begin
