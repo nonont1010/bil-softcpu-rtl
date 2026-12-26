@@ -95,8 +95,10 @@ module bil_bilisa_acct (
   assign page_b    = last_addr[27:12];
   assign touch_a   = (&page_a) ? 16'hFFFF : page_a + 16'd1;
   assign touch_b   = (&page_b) ? 16'hFFFF : page_b + 16'd1;
-  assign ok_a      = touch_a <= max_pages_q;
-  assign ok_b      = touch_b <= max_pages_q;
+  // Direct page comparison avoids two 16-bit incrementers on the mem_ok_o path;
+  // end_excl <= mem_bytes_o already enforces byte-exact upper bound.
+  assign ok_a      = page_a < max_pages_q;
+  assign ok_b      = page_b < max_pages_q;
   assign end_excl  = {2'b0, m_addr_i} + {2'b0, m_len_i};
   assign in_bounds = end_excl <= {2'b0, mem_bytes_o};
 

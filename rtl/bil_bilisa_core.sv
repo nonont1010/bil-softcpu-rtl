@@ -151,6 +151,7 @@ module bil_bilisa_core #(
 
   logic        t_cfg_q;
   logic [15:0] t_m_q, t_n_q, t_k_q, t_rows_q, t_cols_q, t_kctr_q;
+  logic [63:0] xl_ingest_chg_q, xl_pulse_chg_q, xl_store_chg_q;
   logic signed [7:0]  t_a_q   [0:XL_A_MAX-1];
   logic signed [7:0]  t_b_q   [0:XL_B_MAX-1];
   logic signed [31:0] t_acc_q [0:XL_ACC_MAX-1];
@@ -573,8 +574,7 @@ module bil_bilisa_core #(
                   if (!t_cfg_q || !(xl_is_row ? (t_rows_q < t_m_q) : (t_cols_q < t_n_q))) begin
                     ev_ill = 1'b1;
                   end else begin
-                    xl_S = ceil_div64({48'h0, t_k_q}, XL_INGEST_BEAT);
-                    chg_n = 64'd1 + xl_S;
+                    chg_n = xl_ingest_chg_q;
                     if (cyc_would_exceed(chg_n)) begin
                       ev_exit = 1'b1; ev_exit_kind = 2'd1;
                     end else begin
@@ -587,8 +587,7 @@ module bil_bilisa_core #(
                   if (!t_cfg_q || t_rows_q != t_m_q || t_cols_q != t_n_q || t_kctr_q >= t_k_q) begin
                     ev_ill = 1'b1;
                   end else begin
-                    xl_S = ceil_div64({32'h0, t_m_q} * {32'h0, t_n_q}, XL_PE_LANES);
-                    chg_n = 64'd1 + xl_S;
+                    chg_n = xl_pulse_chg_q;
                     if (cyc_would_exceed(chg_n)) begin
                       ev_exit = 1'b1; ev_exit_kind = 2'd1;
                     end else begin
@@ -600,8 +599,7 @@ module bil_bilisa_core #(
                   if (!t_cfg_q || t_kctr_q != t_k_q) begin
                     ev_ill = 1'b1;
                   end else begin
-                    xl_S = ceil_div64({32'h0, t_m_q} * {32'h0, t_n_q}, XL_STORE_BEAT);
-                    chg_n = 64'd1 + xl_S;
+                    chg_n = xl_store_chg_q;
                     if (cyc_would_exceed(chg_n)) begin
                       ev_exit = 1'b1; ev_exit_kind = 2'd1;
                     end else begin
@@ -831,6 +829,7 @@ module bil_bilisa_core #(
       for (int i = 0; i < 32; i++) x_q[i] <= 32'h0;
       t_cfg_q <= 1'b0;
       t_m_q <= '0; t_n_q <= '0; t_k_q <= '0;
+      xl_ingest_chg_q <= 64'd1; xl_pulse_chg_q <= 64'd1; xl_store_chg_q <= 64'd1;
       t_rows_q <= '0; t_cols_q <= '0; t_kctr_q <= '0;
       if (XL_BRAM == 0) begin
         for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
@@ -855,6 +854,7 @@ module bil_bilisa_core #(
       for (int i = 0; i < 32; i++) x_q[i] <= 32'h0;
       t_cfg_q <= 1'b0;
       t_m_q <= '0; t_n_q <= '0; t_k_q <= '0;
+      xl_ingest_chg_q <= 64'd1; xl_pulse_chg_q <= 64'd1; xl_store_chg_q <= 64'd1;
       t_rows_q <= '0; t_cols_q <= '0; t_kctr_q <= '0;
       if (XL_BRAM == 0) begin
         for (int i = 0; i < XL_A_MAX; i++) t_a_q[i] <= '0;
@@ -1111,6 +1111,10 @@ module bil_bilisa_core #(
                   t_m_q    <= d_m;
                   t_n_q    <= d_n;
                   t_k_q    <= d_k;
+                  // Precompute tariff-2 surcharges once at cfg_tile to keep multiply/div off C_EX.
+                  xl_ingest_chg_q <= 64'd1 + ceil_div64({48'h0, d_k}, XL_INGEST_BEAT);
+                  xl_pulse_chg_q  <= 64'd1 + ceil_div64({32'h0, d_m} * {32'h0, d_n}, XL_PE_LANES);
+                  xl_store_chg_q  <= 64'd1 + ceil_div64({32'h0, d_m} * {32'h0, d_n}, XL_STORE_BEAT);
                   t_rows_q <= '0;
                   t_cols_q <= '0;
                   t_kctr_q <= '0;
