@@ -204,17 +204,27 @@ module bil_bilisa_top #(
   assign trc_out_waddr_o = 32'(core_out_waddr);
   assign trc_out_wdata_o = core_out_wdata;
 
-  // ---- out buffer (combo read via mux; avoids bare-array sv2v/Yosys sens) ------
+  // ---- out buffer (balanced binary mux tree; avoids O(N) chain & sv2v sens) ---
   logic [7:0] outb [0:OUT_DEPTH-1];
   logic       clr_out_we;
   logic [OUT_AW-1:0] out_raddr;
   logic [7:0]        out_rdata;
 
-  always_comb begin
-    out_rdata = outb[0];
-    for (int i = 1; i < OUT_DEPTH; i++)
-      if (OUT_AW'(i) == out_raddr) out_rdata = outb[i];
-  end
+  /* verilator lint_off UNOPTFLAT */
+  logic [7:0] rd_node [1:2*OUT_DEPTH-1];
+  /* verilator lint_on UNOPTFLAT */
+  genvar gi;
+  generate
+    for (gi = 0; gi < OUT_DEPTH; gi++) begin : g_outb_leaf
+      assign rd_node[OUT_DEPTH + gi] = outb[gi];
+    end
+    for (gi = 1; gi < OUT_DEPTH; gi++) begin : g_outb_mux
+      localparam int LVL = $clog2(gi + 1) - 1;
+      localparam int BIT = OUT_AW - 1 - LVL;
+      assign rd_node[gi] = out_raddr[BIT] ? rd_node[2 * gi + 1] : rd_node[2 * gi];
+    end
+  endgenerate
+  assign out_rdata = rd_node[1];
   assign dbg_out_o = out_rdata;
 
   always_ff @(posedge clk) begin
@@ -296,12 +306,29 @@ module bil_bilisa_top #(
     endcase
   endfunction
 
+  // Registered to keep the adders off the out_raddr / a_byte paths (FPGA timing).
+  // core_out_len is stable from core_done, long before T_APUSH reads these.
   logic [31:0] a_total, a_off1, a_off2;
   logic [7:0]  a_byte;
   logic [31:0] a_rel;
-  assign a_off1  = 32'd30 + core_out_len;
-  assign a_off2  = a_off1 + 32'd32;
-  assign a_total = a_off2 + 32'd32;
+  always_ff @(posedge clk) begin
+    a_off1  <= core_out_len + 32'd30;
+    a_off2  <= core_out_len + 32'd62;
+    a_total <= core_out_len + 32'd94;
+  end
+
+  // Zeroize verify: decide in T_VREQ (idx_q is stable into T_VCHK) so the 32-bit
+  // compares are not in the same cycle as the read-data check. zmem_q is fixed
+  // for the whole sweep.
+  logic [31:0] zlast_q;
+  logic        v_in_ram_q, v_last_q;
+  always_ff @(posedge clk) begin
+    zlast_q <= zmem_q + 32'(OUT_DEPTH) - 32'd1;
+    if (st_q == T_VREQ) begin
+      v_in_ram_q <= (idx_q < zmem_q);
+      v_last_q   <= (idx_q >= zlast_q);
+    end
+  end
 
   always_comb begin
     a_rel  = 32'h0;
@@ -491,10 +518,10 @@ module bil_bilisa_top #(
           T_VCHK: begin
             begin
               logic bad;
-              if (idx_q < zmem_q) bad = (ver_data != 8'h00);
-              else                bad = (out_rdata != 8'h00);
+              if (v_in_ram_q) bad = (ver_data != 8'h00);
+              else            bad = (out_rdata != 8'h00);
               if (bad) zfail_q <= 1'b1;
-              if (idx_q + 32'd1 >= (zmem_q + 32'(OUT_DEPTH))) begin
+              if (v_last_q) begin
                 zero_verified_q <= !(zfail_q || bad);
                 dirty_clr_all_q <= 1'b1;
                 st_q <= T_IDLE;
