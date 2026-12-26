@@ -67,7 +67,6 @@ module bil_bilisa_mem #(
   endfunction
 
   logic [7:0] if_rd_q [4];
-  logic [1:0] if_rot_q;
   logic [7:0] rd_rd_q [4];
   logic [1:0] rd_rot_q;
   logic [7:0] ver_rd_q [4];
@@ -76,15 +75,17 @@ module bil_bilisa_mem #(
   logic [1:0] dbg_rot_q;
 
   always_ff @(posedge clk) begin
-    if_rot_q  <= if_addr_i[1:0];
     rd_rot_q  <= rd_addr_i[1:0];
     ver_rot_q <= ver_addr_i[1:0];
     dbg_rot_q <= dbg_addr_i[1:0];
   end
 
+  // Valid instruction fetch requires 4-byte alignment (pc_q[1:0] == 2'b00);
+  // skipping byte rotation keeps the 4:1 mux off the IF -> EX critical path.
+  assign if_data_o = {if_rd_q[3], if_rd_q[2], if_rd_q[1], if_rd_q[0]};
+
   always_comb begin
     for (int i = 0; i < 4; i++) begin
-      if_data_o[8*i +: 8] = if_rd_q[2'(if_rot_q + 2'(i))];
       rd_data_o[8*i +: 8] = rd_rd_q[2'(rd_rot_q + 2'(i))];
     end
   end
@@ -94,8 +95,7 @@ module bil_bilisa_mem #(
   for (genvar b = 0; b < 4; b++) begin : g_bank
     logic [7:0] bank [0:BROWS-1];
 
-    wire [BAW-1:0] if_row =
-        if_addr_i[RAM_AW-1:2] + BAW'(b < int'(if_addr_i[1:0]));
+    wire [BAW-1:0] if_row = if_addr_i[RAM_AW-1:2];
     wire [BAW-1:0] rd_row =
         rd_addr_i[RAM_AW-1:2] + BAW'(b < int'(rd_addr_i[1:0]));
     // Byte ports: each bank stores only its own lane (addr[1:0]==b).
