@@ -66,7 +66,7 @@ If we pack incoming bytes directly into `win_q[15]` during `S_IDLE`/`S_PAD`, we 
 3. After byte `63`, `win_q[0..15]` holds `W[0..15]` directly with **zero extra cycles**!
 4. During rounds `0..15` of `S_COMP`, `wt = win_q[0]` and `win_q` **circularly rotates** (`win_q[0..14] <= win_q[1..15]`, `win_q[15] <= win_q[0]`), so by round `16`, `win_q[0..15]` still holds `W[0..15]` cleanly for the `ss1 + win_q[9] + ss0 + win_q[0]` recurrence!
 
-`Sha256ZeroBlk.lean` proves this equivalence bit-exactly (`BitVec 32`) for **every** 64-byte block, **every** stale initial state `win0`, and **every** round `r < 64` (`0 sorry`). Note that `init_i` doesn't even need to clear `win_q` (lines 177–186) because 16 four-byte word shifts completely flush any prior contents!
+`Sha256ZeroBlk.lean` proves this equivalence bit-exactly (`BitVec 32`) for **every** 64-byte block, **every** stale initial state `win0`, and **every** round `r < 64` (`0 sorry`). Sixteen four-byte word shifts flush the previous window for hashing. For cleanup, `init_i` also clears `win_q` and the working registers immediately.
 
 ### Measured Payoff on iCE40 HX8K
 Once applied to `rtl/bil_sha256.sv` and verified on hardware tools (`make -C sim parity-gate` and `make -C synth`):

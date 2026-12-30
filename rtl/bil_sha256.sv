@@ -183,7 +183,11 @@ module bil_sha256 (
       cnt_q     <= '0;
       len_q     <= '0;
       rnd_q     <= '0;
-      for (int i = 0; i < 8; i++) h_q[i] <= IV[i];
+      for (int i = 0; i < 8; i++) begin
+        h_q[i] <= IV[i];
+        v_q[i] <= 32'h0;
+      end
+      for (int i = 0; i < 16; i++) win_q[i] <= 32'h0;
     end else begin
       unique case (st_q)
         S_IDLE: begin

@@ -155,7 +155,8 @@ module bil_softcpu_mmio #(
   eng_e        eng_q;
   logic [31:0] idx_q;
   logic [31:0] zmem_q;               // bytes to sweep on zeroize
-  logic        zfail_q;
+  logic        zfail_q;             // sticky through retry until a complete clean check
+  logic        attempt_bad_q;       // readback fault in the current sweep
   logic        run_mode_q;          // RUN (free-running) vs STEP in flight
 
   // SHA-256 instance (shared: code digest at commit, out digest at finish)
@@ -205,7 +206,7 @@ module bil_softcpu_mmio #(
   wire c_run    = cmd_wr && (req_wdata == CMD_RUN)   && (status_q == STATUS_LOADED);
   wire c_zero   = cmd_wr && (req_wdata == CMD_RESET_ZEROIZE) &&
                   (status_q == STATUS_LOADED || status_q == STATUS_DONE ||
-                   status_q == STATUS_FAULTED);
+                   status_q == STATUS_FAULTED || status_q == STATUS_DISPOSED);
 
   wire fifo_wr  = acc_w && (word_off == OFF_IMG_FIFO) && (status_q == STATUS_LOADING);
 
@@ -320,7 +321,7 @@ module bil_softcpu_mmio #(
 
   // ---- SHA feed ------------------------------------------------------------
   always_comb begin
-    sha_init  = (eng_q == E_CH_INIT) || (eng_q == E_OH_INIT);
+    sha_init  = c_zero || (eng_q == E_CH_INIT) || (eng_q == E_OH_INIT);
     sha_valid = 1'b0;
     sha_last  = 1'b0;
     sha_data  = 8'h00;
@@ -357,6 +358,7 @@ module bil_softcpu_mmio #(
       idx_q           <= 32'h0;
       zmem_q          <= 32'h0;
       zfail_q         <= 1'b0;
+      attempt_bad_q   <= 1'b0;
       run_mode_q      <= 1'b0;
       for (int i = 0; i < HDR_LEN; i++) hdr_q[i] <= 8'h00;
       clear_result_window();
@@ -414,19 +416,19 @@ module bil_softcpu_mmio #(
 
       if (cmd_wr && req_wdata == CMD_RESET_ZEROIZE) begin
         if (c_zero) begin
-          zmem_q          <= h_membytes;
+          // A previous sweep erased the header. Always cover the configured RAM.
+          zmem_q          <= RAM_BYTES;
           for (int i = 0; i < HDR_LEN; i++) hdr_q[i] <= 8'h00;
           fifo_len_q      <= 32'h0;
           img_len_q       <= 32'h0;
           load_err_q      <= LERR_OK;
-          zfail_q         <= 1'b0;
+          attempt_bad_q   <= 1'b0;
+          zero_verified_q <= 32'h0;
           idx_q           <= 32'h0;
           clear_result_window();
           eng_q           <= E_Z_CLR;
         end else if (status_q == STATUS_IDLE) begin
           zero_verified_q <= 32'h0;
-        end else if (status_q == STATUS_DISPOSED) begin
-          zero_verified_q <= 32'h1;
         end
       end
 
@@ -510,9 +512,13 @@ module bil_softcpu_mmio #(
           logic bad;
           bad = ((idx_q < zmem_q) && (mem_rdata_i != 8'h00)) ||
                 ((idx_q < OUT_DEPTH) && (outb_rdata_i[7:0] != 8'h00));
-          if (bad) zfail_q <= 1'b1;
+          if (bad) begin
+            zfail_q <= 1'b1;
+            attempt_bad_q <= 1'b1;
+          end
           if (idx_q + 32'd1 >= ((zmem_q > OUT_DEPTH) ? zmem_q : 32'(OUT_DEPTH))) begin
-            zero_verified_q <= (zfail_q || bad) ? 32'h0 : 32'h1;
+            zfail_q         <= attempt_bad_q || bad;
+            zero_verified_q <= (attempt_bad_q || bad) ? 32'h0 : 32'h1;
             status_q        <= STATUS_DISPOSED;
             eng_q           <= E_IDLE;
           end else begin

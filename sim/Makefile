@@ -13,6 +13,7 @@
 #                             same harness through bil_softcpu_req_bridge (registered bus)
 #
 # BilISA (`bilisa/2`, 3A M4) -- separate device/TB, SoftISA targets above are untouched:
+#   make -C sim bilisa-bank-scrub   check 2x2 bank cleanup with a 256-byte output buffer
 #   make -C sim bilisa-smoke    idle probe only (no parity claim)
 #   make -C sim bilisa-parity   bilkrnl v2_* + v2t2_* vectors + 256-row corpus, digests in RTL
 #   make -C sim bilisa-parity-scalar   same, XL_ARRAY=0 (legacy scalar tile)
@@ -186,6 +187,15 @@ bilisa-smoke: $(BI_EXE)
 
 bilisa-parity: $(BI_EXE) $(wildcard $(BI_VECDIR)/*)
 	$(BI_EXE) --vectors $(BI_VECDIR) --ram-pages $(BI_PAGES)
+
+BANK_BUILD := $(ROOT)/sim/build-bilisa-bank-scrub
+.PHONY: bilisa-bank-scrub
+bilisa-bank-scrub: $(BANK_BUILD)/Vbilisa_bank_scrub
+	$<
+
+$(BANK_BUILD)/Vbilisa_bank_scrub: $(BI_SRCS) $(TB)/bilisa_bank_scrub.sv Makefile | check-verilator
+	$(VERILATOR) --binary -Wno-fatal -Wno-PINMISSING --top-module bilisa_bank_scrub \
+	  -Mdir $(BANK_BUILD) $(BI_SRCS) $(TB)/bilisa_bank_scrub.sv
 
 bilisa-parity-bram:
 	$(MAKE) bilisa-parity XL_ARRAY=1 XL_BRAM=1 BI_BUILD=$(ROOT)/sim/build-bilisa-bram
@@ -461,7 +471,7 @@ vectors-check:
 clean:
 	rm -rf $(ROOT)/sim/build $(ROOT)/sim/build-small $(ROOT)/sim/build-gate \
 	  $(ROOT)/sim/build-bridge $(ROOT)/sim/build-bilisa $(ROOT)/sim/build-bilisa-dpi \
-	  $(ROOT)/sim/build-bilisa-bram $(ROOT)/sim/build-bilisa-pipe \
+	  $(BANK_BUILD) $(ROOT)/sim/build-bilisa-bram $(ROOT)/sim/build-bilisa-pipe \
 	  $(ROOT)/sim/build-bilisa-pipe-bram $(ROOT)/sim/build-bilisa-dpi-pipe \
 	  $(ROOT)/sim/build-bilisa-dpi-pipe-bram $(ROOT)/sim/build-bilisa-bridge \
 	  $(ROOT)/sim/build-bilisa-scalar $(ROOT)/sim/build-wb-adapter $(ROOT)/sim/build-wb \

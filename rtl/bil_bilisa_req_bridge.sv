@@ -277,7 +277,12 @@ module bil_bilisa_req_bridge #(
 
         S_RESP: begin
           // Hold host_ready until the host deasserts valid (classic handoff).
-          if (!host_valid) state_q <= S_IDLE;
+          if (!host_valid) begin
+            // Release payloads only after the handshake, including dropped loads.
+            lat_wdata <= '0;
+            rdata_hold_q <= '0;
+            state_q <= S_IDLE;
+          end
         end
 
         default: state_q <= S_IDLE;

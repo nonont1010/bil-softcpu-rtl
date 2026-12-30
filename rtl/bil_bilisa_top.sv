@@ -141,12 +141,23 @@ module bil_bilisa_top #(
   logic [7:0]        core_out_wdata;
   logic [15:0] core_tariff_i;
 
+  // Even with no dirty RAM pages, sweep every row of each tile bank.
+  // A 2x2 PE array at 16x16x64 has 512 rows, versus 256 output bytes.
+  localparam int MB = (XL_M_MAX + XL_PE_R - 1) / XL_PE_R;
+  localparam int NB = (XL_N_MAX + XL_PE_C - 1) / XL_PE_C;
+  localparam int AB_ROWS = ((MB > NB) ? MB : NB) * XL_K_MAX;
+  localparam int TILE_ROWS = (AB_ROWS > MB * NB) ? AB_ROWS : MB * NB;
+  localparam int CLEAR_ROWS = (XL_BRAM != 0 && TILE_ROWS > OUT_DEPTH) ? TILE_ROWS : OUT_DEPTH;
+  logic [31:0] clr_cnt_q;
+  logic        clr_out_phase_q;
+
   bil_bilisa_core #(
       .OUT_AW(OUT_AW), .XL_M_MAX(XL_M_MAX), .XL_N_MAX(XL_N_MAX), .XL_K_MAX(XL_K_MAX),
       .XL_ARRAY(XL_ARRAY), .XL_BRAM(XL_BRAM), .XL_PE_R(XL_PE_R), .XL_PE_C(XL_PE_C),
       .PIPE_SCALAR(PIPE_SCALAR)
   ) u_core (
       .clk(clk), .rst_n(rst_n),
+      .scrub_i((st_q == T_CLEAR) && clr_out_phase_q), .scrub_row_i(clr_cnt_q),
       .init_i(core_init), .entry_i(core_entry), .caps_i(core_caps_i),
       .tariff_i(core_tariff_i),
       .max_cycles_i(core_max_cycles), .max_out_i(core_max_out), .max_pages_i(core_max_pages),
@@ -233,7 +244,7 @@ module bil_bilisa_top #(
   end
 
   // ---- controller ---------------------------------------------------------------
-  logic [31:0]  clr_cnt_q, ld_cnt_q, idx_q;
+  logic [31:0]  ld_cnt_q, idx_q;
   logic         zeroizing_q, zfail_q, zero_verified_q;
   logic [15:0]  err_q, tariff_q;
   logic [255:0] code_digest_q, out_digest_q, art_digest_q;
@@ -242,7 +253,6 @@ module bil_bilisa_top #(
   logic [7:0]   zpage_q;
   logic [MAX_PAGES-1:0] zdirty_q;
   logic [31:0]  zmem_q;
-  logic         clr_out_phase_q;
 
   assign zero_verified_o = zero_verified_q;
 
@@ -347,7 +357,7 @@ module bil_bilisa_top #(
   end
 
   always_comb begin
-    sha_init  = begin_fire || (st_q == T_OINIT) || (st_q == T_AINIT);
+    sha_init  = begin_fire || zero_fire || (st_q == T_OINIT) || (st_q == T_AINIT);
     sha_valid = 1'b0;
     sha_last  = 1'b0;
     sha_data  = 8'h00;
@@ -500,7 +510,7 @@ module bil_bilisa_top #(
                 end
               end
             end else begin
-              if (clr_cnt_q + 32'd1 >= 32'(OUT_DEPTH)) begin
+              if (clr_cnt_q + 32'd1 >= 32'(CLEAR_ROWS)) begin
                 clr_cnt_q <= '0;
                 if (zeroizing_q) begin
                   idx_q <= '0;

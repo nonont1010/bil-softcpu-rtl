@@ -28,6 +28,17 @@ dirs (`synth/build/`, `synth/build-bridge/`). BilISA writes `synth/build-bilisa/
 | Synth target (ice40) | `make -C synth bilisa` — Yosys only; HX8K P&R does not fit |
 | Synth + P&R (ECP5) | `make -C synth bilisa-ecp5` — pin-light `bil_bilisa_fpga_top`, default LFE5U-45F CABGA381, unconstrained |
 
+## Cleanup coverage
+
+BEGIN and ZERO initialize the stationary weights and shared SHA working state.
+During output clearing, banked profiles also clear one row of every operand
+and accumulator bank per clock. This phase runs for the greater of the output
+depth and the deepest bank. Output writes stop at the output depth.
+Run `make -C sim bilisa-bank-scrub` for the 2×2 configuration with 512 operand
+rows and 256 output bytes. The testbench inspects the bank contents directly.
+Device readback covers guest RAM and output only. It cannot certify the banks
+or physical erasure.
+
 ## Size / fit
 
 Default synth parameters are intentionally small:

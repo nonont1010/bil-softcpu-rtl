@@ -54,6 +54,7 @@ make -C sim vectors-check  # fail if committed vectors drifted
 BilISA (`bilisa/2`, 3A M4+M5 — separate device, SoftISA targets above unchanged):
 
 ```bash
+make -C sim bilisa-bank-scrub    # check the 512-row sweep with 256 output bytes
 make -C sim bilisa-parity        # v2_* + v2t2_* + corpus + directed; digests in RTL
 make -C sim bilisa-dpi           # bilisa-parity + per-retire lockstep vs bil_bilisa_step (needs ../bilkrnl C sources; BILKRNL_ROOT=)
 make -C sim bilisa-smoke         # idle probe only
