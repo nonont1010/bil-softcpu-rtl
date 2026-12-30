@@ -420,6 +420,7 @@ void bridge_checks() {
   top->host_valid = 0;
   tick();
   CHECK(n, !top->host_ready, "host_ready stuck after valid dropped");
+  CHECK(n, top->host_rdata == 0, "response data retained after retirement");
 #endif
 
   // LD_DATA outside LOAD: dropped, sticky flag, bus does not hang.

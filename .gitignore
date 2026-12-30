@@ -24,3 +24,4 @@ sim/build-mmio/
 sim/build-bilisa-mmio/
 sim/build-bilisa-bram/
 **/.lake/
+sim/build-bilisa-bank-scrub/

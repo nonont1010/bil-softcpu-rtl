@@ -356,6 +356,31 @@ void smoke() {
   std::printf("%s smoke MAGIC/VERSION/HW_CAPS/STATUS idle\n", g_fail ? "FAIL:" : "OK:  ");
 }
 
+// Only the direct RTL testbench can inject a readback fault. Gate-level,
+// bridge and external harnesses retain the public MMIO checks below.
+template <typename Dut>
+auto test_retry(Dut* dut, int) -> decltype((void)dut->inject_bad_read) {
+  dut->inject_bad_read = 1;
+  wr(kOffCmd, CMD_ZERO);
+  expect_eq("faulted ZEROIZE STATUS", rd(kOffStatus), ST_DISPOSED);
+  expect_eq("faulted ZERO_VERIFIED", rd(kOffZero), 0);
+  check(dut->wipe_failed, "readback fault latched");
+  dut->inject_bad_read = 0;
+  wr(kOffCmd, CMD_ZERO);
+  check(!dut->req_ready && dut->wipe_failed && !dut->wipe_verified,
+        "retry must remain busy with prior failure visible");
+  const uint64_t start = g_clocks;
+  expect_eq("retry STATUS", rd(kOffStatus), ST_DISPOSED);
+  // bus() ticks once after accepting each command, including this status read.
+  check(g_clocks - start >= 3ull * g_max_pages * 4096,
+        "retry skipped full RAM sweep");
+  expect_eq("retry ZERO_VERIFIED", rd(kOffZero), 1);
+  check(!dut->wipe_failed, "clean retry retires prior failure");
+}
+
+template <typename Dut>
+void test_retry(Dut*, ...) {}
+
 void protocol(const std::vector<Vec>& vecs) {
   const int before = g_fail;
 
@@ -509,6 +534,8 @@ void protocol(const std::vector<Vec>& vecs) {
     expect_eq("trailing-bytes cycles", rd(kOffCycLo), v.cycles);
     check(read_digest(kOffOutDig) == v.out_digest, "trailing-bytes OUT_DIGEST");
     wr(kOffCmd, CMD_ZERO);
+    expect_eq("initial ZERO_VERIFIED", rd(kOffZero), 1);
+    test_retry(top, 0);
     wr(kOffCmd, CMD_ZERO);  // idempotent from Disposed
     expect_eq("ZEROIZE idempotent STATUS", rd(kOffStatus), ST_DISPOSED);
     expect_eq("ZEROIZE idempotent ZERO_VERIFIED", rd(kOffZero), 1);

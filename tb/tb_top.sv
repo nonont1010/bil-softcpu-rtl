@@ -17,6 +17,11 @@ module tb_top #(
     input  logic [31:0] req_wdata,
     output logic [31:0] req_rdata,
     output logic        req_ready,
+`ifndef BIL_NETLIST
+    input logic         inject_bad_read,
+    output logic        wipe_failed,
+    output logic        wipe_verified,
+`endif
     output logic        core_idle
 );
 
@@ -32,4 +37,11 @@ module tb_top #(
       .core_idle_o(core_idle)
   );
 
+`ifndef BIL_NETLIST
+  // Corrupt only the verification read port, leaving the backing RAM intact.
+  always @(posedge inject_bad_read) force u_dut.u_mmio.mem_rdata_i = 8'ha5;
+  always @(negedge inject_bad_read) release u_dut.u_mmio.mem_rdata_i;
+  assign wipe_failed = u_dut.u_mmio.zfail_q;
+  assign wipe_verified = u_dut.u_mmio.zero_verified_q == 1;
+`endif
 endmodule

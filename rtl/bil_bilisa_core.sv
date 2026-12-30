@@ -46,6 +46,8 @@ module bil_bilisa_core #(
     input  logic        clk,
     input  logic        rst_n,
 
+    input  logic        scrub_i,
+    input  logic [31:0] scrub_row_i,
     input  logic        init_i,
     input  logic [31:0] entry_i,
     input  logic [7:0]  caps_i,
@@ -782,6 +784,7 @@ module bil_bilisa_core #(
           .PE_R(XL_PE_R), .PE_C(XL_PE_C)
       ) u_xl_bram (
           .clk(clk),
+          .scrub_i(scrub_i), .scrub_row_i(scrub_row_i),
           .a_we_i((cst_q == C_XL_INGEST) && !ev_fault && phase_q && xl_ingest_step && (xl_op_q == 3'd1)),
           .a_wi_i(t_rows_q),
           .a_wk_i(xl_i_q[15:0]),
@@ -818,8 +821,8 @@ module bil_bilisa_core #(
     if (USE_XL_ARRAY != 0) begin : g_xl_array
       bil_bilisa_xl_array #(.PE_R(XL_PE_R), .PE_C(XL_PE_C)) u_xl_array (
           .clk(clk), .rst_n(rst_n),
-          .w_load_i((cst_q == C_XL_PULSE) && xp_ld_q && ((XL_BRAM == 0) || phase_q)),
-          .w_i(xa_w),
+          .w_load_i(init_i || ((cst_q == C_XL_PULSE) && xp_ld_q && ((XL_BRAM == 0) || phase_q))),
+          .w_i(init_i ? '0 : xa_w),
           .a_i(xa_a), .psum_i(xa_psum_i), .psum_o(xa_psum_o)
       );
     end else begin : g_no_xl_array

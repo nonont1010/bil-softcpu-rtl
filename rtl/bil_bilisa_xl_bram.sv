@@ -30,6 +30,10 @@ module bil_bilisa_xl_bram #(
 ) (
     input  logic                      clk,
 
+    // Sweep one row in every bank on each output clear cycle.
+    input  logic                      scrub_i,
+    input  logic [31:0]               scrub_row_i,
+
     // --- Scalar ingest write ports (C_XL_INGEST) ---
     input  logic                      a_we_i,
     input  logic [15:0]               a_wi_i,
@@ -86,7 +90,9 @@ module bil_bilisa_xl_bram #(
     logic [7:0] rdata_q;
     always_ff @(posedge clk) begin
       rdata_q <= mem[a_raddr];
-      if (a_we_i && ((PE_R == 1) || (a_wbank == PE_R_LOG'(r))))
+      if (scrub_i) begin
+        if (scrub_row_i < A_DEPTH) mem[A_AW'(scrub_row_i)] <= '0;
+      end else if (a_we_i && ((PE_R == 1) || (a_wbank == PE_R_LOG'(r))))
         mem[a_waddr] <= a_wdata_i;
     end
     assign a_blk_rdata_o[r*8 +: 8] = rdata_q;
@@ -103,7 +109,9 @@ module bil_bilisa_xl_bram #(
     logic [7:0] rdata_q;
     always_ff @(posedge clk) begin
       rdata_q <= mem[b_raddr];
-      if (b_we_i && ((PE_C == 1) || (b_wbank == PE_C_LOG'(c))))
+      if (scrub_i) begin
+        if (scrub_row_i < B_DEPTH) mem[B_AW'(scrub_row_i)] <= '0;
+      end else if (b_we_i && ((PE_C == 1) || (b_wbank == PE_C_LOG'(c))))
         mem[b_waddr] <= b_wdata_i;
     end
     assign b_blk_rdata_o[c*8 +: 8] = rdata_q;
@@ -123,7 +131,9 @@ module bil_bilisa_xl_bram #(
       logic [31:0] mem [0:ACC_DEPTH-1];
       always_ff @(posedge clk) begin
         acc_lane_q[LANE] <= mem[acc_raddr];
-        if (acc_blk_we_i && acc_blk_mask_i[LANE])
+        if (scrub_i) begin
+          if (scrub_row_i < ACC_DEPTH) mem[ACC_AW'(scrub_row_i)] <= '0;
+        end else if (acc_blk_we_i && acc_blk_mask_i[LANE])
           mem[acc_waddr] <= acc_blk_wdata_i[LANE*32 +: 32];
       end
       assign acc_blk_rdata_o[LANE*32 +: 32] = acc_lane_q[LANE];

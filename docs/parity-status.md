@@ -13,7 +13,15 @@ For each vector in `tb/vectors/` (14 files, run twice: `CMD_RUN`, then repeated 
 4. `artifact_digest` rebuilt by the TB from the result window (`exit_tag || cycles_le64 || out_len_le32 || out || code_digest || out_digest`) equals the PARITY.md hex.
 5. `RESET_ZEROIZE` → `STATUS=Disposed`, `ZERO_VERIFIED=1`, digests / `OUT_LEN` / `OUT_DATA` / `EXIT_KIND` / `FAULT_DETAIL` / `CYCLES` / `MEM_HIGH_WATER` read back zero. The next vector loads from `Disposed`, so RAM/out-buffer reuse is exercised.
 
-Protocol checks (`tb/sim_main.cpp::protocol`): Idle STEP/RUN ignored; `COMMIT` outside Loading → `LOAD_ERR=BUSY`; `LEN` / `IMAGE` / `PAGES` / `VM_INIT` rejects; failed commit leaves `Loading`; `BEGIN_LOAD` while Loading/Loaded → `BUSY` (status unchanged); trailing image bytes past `code_len` are dropped; zeroize idempotent from `Disposed`.
+Protocol checks (`tb/sim_main.cpp::protocol`): Idle STEP/RUN ignored; `COMMIT` outside Loading → `LOAD_ERR=BUSY`; `LEN` / `IMAGE` / `PAGES` / `VM_INIT` rejects; failed commit leaves `Loading`; `BEGIN_LOAD` while Loading/Loaded → `BUSY` (status unchanged); trailing image bytes past `code_len` are dropped; zeroize idempotent from `Disposed` in its final state.
+
+Every accepted SoftISA zeroize, including a retry from `Disposed`, clears the
+verification bit and sweeps the full configured RAM and output buffer. The
+image header is gone after the first attempt. Budget three clocks per byte
+of the larger region and wait for the bus to become ready. Treat a zero
+verification bit as failure even if status reads `Disposed`. The direct RTL
+testbench injects a bad verification read and checks that a successful retry
+requires a fresh sweep. The host remains responsible for quarantine.
 
 Mutation sanity (done once by hand, not automated): breaking `SubImm` or a vector digest/cycle makes the run fail with exit 1.
 

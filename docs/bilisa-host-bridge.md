@@ -31,6 +31,12 @@ Minimum 3 clocks per transaction; the host **must drop `host_valid` for ≥1 cyc
 transactions** (do not back-to-back strobes; see the Wishbone note below). The request is
 registered once, so later pin changes while `host_valid` is held are ignored (checked in the TB).
 
+The bridge clears the latched payload and response data on return to IDLE.
+A held response can outlive device cleanup. Stop new requests, retire the
+last response and check `idle_o` with `host_valid` low before handoff.
+The device verification bit alone cannot establish bus quiescence.
+Configuration and debug selectors remain programmed.
+
 ## CSR map (byte addresses; 32-bit words)
 
 | Addr | Name | Acc | Description |
